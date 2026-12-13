@@ -1,4 +1,5 @@
 """Bounded standalone format conversion. No topology analysis or repair is invoked."""
+from itertools import count
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import sys
 import warnings
 import zipfile
 
+from dxf_styles import drawing_styles, write_tables, write_view
 from dxf_layers import decode_layer_name, dxf_text_encoding, text_dxf_layers
 
 
@@ -87,12 +89,14 @@ def load_input(source, input_format, source_crs, scratch):
     ids = []
     detected = None
     layers = []
+    definitions = []
     if input_format == "geojson":
         with source.open(encoding="utf-8-sig") as handle:
             data = json.load(handle, parse_constant=lambda value: fail("INVALID_CONVERSION_FILE", "Non-finite JSON number."))
         if not isinstance(data, dict):
             fail("INVALID_CONVERSION_FILE", "Expected a GeoJSON object.")
         layers = data.get("snapgisCadLayers", [])
+        definitions = data.get("snapgisLayers", [])
         if not isinstance(layers, list) or any(not isinstance(layer, str) for layer in layers):
             fail("INVALID_CONVERSION_FILE", "Invalid drawing layer catalog.")
         if "crs" in data:
@@ -148,13 +152,13 @@ def load_input(source, input_format, source_crs, scratch):
             offset += len(geometries)
             if len(geometries) < 5000:
                 break
-    if not features and not layers:
+    if not features and not layers and not (isinstance(definitions, list) and definitions):
         fail("CONVERSION_NO_GEOMETRY", "The file contains no convertible features.")
     resolved = source_crs or detected
     if not resolved:
         fail("SOURCE_CRS_REQUIRED", "Source CRS is missing. Include a PRJ file or specify sourceCRS.")
     try:
-        return features, coordinate_system(resolved), ids, layers
+        return features, coordinate_system(resolved), ids, layers, definitions
     except Exception:
         fail("INVALID_SOURCE_CRS", "The source CRS is not supported.")
 
@@ -168,11 +172,13 @@ def validate_geometry(geometry):
     return len(coords)
 
 
-def write_geojson(output, features, crs, ids, layers):
+def write_geojson(output, features, crs, ids, layers, definitions):
     with output.open("w", encoding="utf-8") as handle:
         handle.write('{"type":"FeatureCollection",')
         if layers:
             handle.write('"snapgisCadLayers":' + json.dumps(layers, ensure_ascii=False) + ',')
+        if definitions:
+            handle.write('"snapgisLayers":' + json.dumps(definitions, ensure_ascii=False, allow_nan=False) + ',')
         if not crs.equals(coordinate_system("EPSG:4326")):
             handle.write('"crs":' + json.dumps({"type": "name", "properties": {"name": crs.to_string()}}) + ',')
         handle.write('"features":[')
@@ -252,8 +258,12 @@ def write_shape(output, features, crs, scratch, notices, split=False):
         archive.writestr("conversion-metadata.json", json.dumps(metadata, ensure_ascii=False))
 
 
-def write_dxf(output, features, notices, catalog):
-    notices.append("DXF_GEOMETRY_ONLY")
+def write_dxf(output, features, notices, catalog, definitions=None):
+    try:
+        styles = drawing_styles([] if definitions is None else definitions, features)
+    except ValueError:
+        fail("INVALID_CONVERSION_FILE", "Invalid drawing layer style.")
+    notices.append("DXF_LAYER_STYLES" if styles else "DXF_GEOMETRY_ONLY")
     if any(geometry.geom_type in ('Polygon', 'MultiPolygon') for geometry, _ in features):
         notices.append("DXF_POLYGON_RINGS_AS_POLYLINES")
 
@@ -261,7 +271,7 @@ def write_dxf(output, features, notices, catalog):
         value = properties.get("Layer")
         return value if isinstance(value, str) and value else "0"
 
-    layers = list(dict.fromkeys(["0", *catalog, *(feature_layer(props) for _, props in features)]))
+    layers = list(dict.fromkeys(["0", *catalog, *styles, *(feature_layer(props) for _, props in features)]))
     if any(not layer or re.search(r"[\x00-\x1f\x7f]", layer) for layer in layers):
         fail("INVALID_CONVERSION_FILE", "A drawing layer name cannot be represented in DXF.")
 
@@ -269,25 +279,41 @@ def write_dxf(output, features, notices, catalog):
         def pairs(*values):
             handle.write("\n".join(str(value) for value in values) + "\n")
 
-        pairs(0, "SECTION", 2, "HEADER", 9, "$ACADVER", 1, "AC1021", 0, "ENDSEC")
-        pairs(0, "SECTION", 2, "TABLES", 0, "TABLE", 2, "LAYER", 70, len(layers))
-        for layer in layers:
-            pairs(0, "LAYER", 100, "AcDbSymbolTableRecord", 100, "AcDbLayerTableRecord",
-                  2, layer, 70, 0, 62, 7, 6, "Continuous")
-        pairs(0, "ENDTAB", 0, "ENDSEC", 0, "SECTION", 2, "ENTITIES")
+        pairs(0, "SECTION", 2, "HEADER", 9, "$ACADVER", 1, "AC1021")
+        view = write_view(pairs, features) if styles else None
+        pairs(0, "ENDSEC", 0, "SECTION", 2, "TABLES")
+        handles = count(1)
+
+        def next_handle():
+            return f"{next(handles):X}"
+
+        model_space = write_tables(pairs, layers, styles, view, next_handle)
+        pairs(0, "ENDSEC", 0, "SECTION", 2, "ENTITIES")
+
+        def begin(kind, layer):
+            pairs(0, kind, 5, next_handle(), 330, model_space, 100, "AcDbEntity", 8, layer)
+            style = styles.get(layer)
+            if style:
+                pairs(6, "BYLAYER", 62, 256, 370, -1)
+                if style["lineType"] != "solid":
+                    pairs(48, style["width"])
 
         def line(coords, closed, layer):
             coords = list(coords)
             if closed and coords[0] == coords[-1]:
                 coords.pop()
             if len(coords[0]) == 3:
-                pairs(0, "POLYLINE", 8, layer, 66, 1, 70, 8 + int(closed), 10, 0, 20, 0, 30, 0)
+                begin("POLYLINE", layer)
+                pairs(100, "AcDb3dPolyline", 66, 1, 10, 0, 20, 0, 30, 0, 70, 8 + int(closed))
                 for x, y, z in coords:
-                    pairs(0, "VERTEX", 8, layer, 70, 32, 10, x, 20, y, 30, z)
-                pairs(0, "SEQEND", 8, layer)
+                    begin("VERTEX", layer)
+                    pairs(100, "AcDbVertex", 100, "AcDb3dPolylineVertex", 10, x, 20, y, 30, z, 70, 32)
+                begin("SEQEND", layer)
             else:
-                pairs(0, "LWPOLYLINE", 100, "AcDbEntity", 8, layer, 100, "AcDbPolyline",
-                      90, len(coords), 70, int(closed))
+                begin("LWPOLYLINE", layer)
+                # PLINEGEN keeps the dash pattern continuous across short segments.
+                flags = int(closed) | (128 if styles.get(layer, {}).get("lineType", "solid") != "solid" else 0)
+                pairs(100, "AcDbPolyline", 90, len(coords), 70, flags)
                 for x, y in coords:
                     pairs(10, x, 20, y)
 
@@ -298,7 +324,8 @@ def write_dxf(output, features, notices, catalog):
                     entity(child, layer)
             elif kind == "Point":
                 coords = geom.coords[0]
-                pairs(0, "POINT", 100, "AcDbEntity", 8, layer, 100, "AcDbPoint",
+                begin("POINT", layer)
+                pairs(100, "AcDbPoint",
                       10, coords[0], 20, coords[1], 30, coords[2] if len(coords) > 2 else 0)
             elif kind == "LineString":
                 line(geom.coords, geom.is_closed, layer)
@@ -321,7 +348,7 @@ def convert(config):
     pyogrio.set_gdal_config_options({"PROJ_NETWORK": "OFF", "DXF_CLOSED_LINE_AS_POLYGON": "TRUE", "OGR_ARC_STEPSIZE": "0.1"})
     scratch = output.parent / 'work'
     scratch.mkdir(exist_ok=True)
-    features, source_crs, ids, layers = load_input(source, config['inputFormat'], config.get('sourceCRS'), scratch)
+    features, source_crs, ids, layers, definitions = load_input(source, config['inputFormat'], config.get('sourceCRS'), scratch)
     try:
         target_crs = coordinate_system(config.get('targetCRS') or source_crs)
         transformer = coordinate_transformer(source_crs, target_crs)
@@ -353,13 +380,13 @@ def convert(config):
     if target_format != 'geojson' and any(value is not None for value in ids):
         notices.append('FEATURE_IDS_NOT_RETAINED')
     if target_format == 'geojson':
-        write_geojson(output, converted, target_crs, ids, layers)
+        write_geojson(output, converted, target_crs, ids, layers, definitions)
         if not target_crs.equals(coordinate_system('EPSG:4326')):
             notices.append('PROJECTED_GEOJSON_LEGACY_CRS')
     elif target_format == 'shapefile':
         write_shape(output, converted, target_crs, scratch, notices, split=config.get('splitShapefile', False))
     elif target_format == 'dxf':
-        write_dxf(output, converted, notices, layers)
+        write_dxf(output, converted, notices, layers, definitions)
     else:
         fail('UNSUPPORTED_CONVERSION_FORMAT', 'Unsupported output format.')
     if output.stat().st_size > MAX_OUTPUT:

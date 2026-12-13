@@ -65,9 +65,9 @@ unavailability fails clearly without affecting small synchronous conversions.
   not the supplementary name mapping.
 - DXF export writes basic POINT, LWPOLYLINE (2D), and POLYLINE/VERTEX (3D) entities.
   Polygon outer/hole boundaries become independent closed polylines. Attribute
-  tables, polygon/hole associations and CAD styling are not retained, and these
-  limitations are shown before conversion and in the result notices. No blocks,
-  annotation styling or CAD round-trip fidelity is promised.
+  tables and polygon/hole associations are not retained. SnapGIS cadastral layer
+  styling is supported as described below. Arbitrary CAD styling, annotations and
+  blocks from an imported file are outside this conversion path.
 - GeoJSON retains properties and feature IDs for GeoJSON-to-GeoJSON conversion.
   Non-WGS84 output carries a legacy named `crs` member and a warning: this is not
   RFC 7946 GeoJSON, and clients must support the chosen CRS. Use EPSG:4326 for
@@ -134,8 +134,22 @@ In S3 mode, queued conversion sources and outputs live under `temporary/conversi
 
 The drawing export uses the current map geometry in EPSG:4326, including
 completed features that have not been saved to the server. It offers GeoJSON,
-DXF and Shapefile ZIP, with an optional destination CRS. DXF puts closed
-parcel boundaries in the `Parcels` layer and polylines in the `Lines` layer.
+DXF and Shapefile ZIP, with an optional destination CRS. For DXF the layer name
+comes from each feature's `Layer` property. The `snapgisLayers` catalog supplies
+styles for layer 0, shared layers and empty layers. Older features may supply
+the same color, width and lineType fields directly.
+
+DXF R2007 exports write RGB True Color, standard lineweights and definitions for
+continuous, dashed, dotted and dash-dot strokes. Entities inherit all three by
+layer. One preview pixel maps to 0.1 mm, rounded to the closest standard pen.
+Lineweight display is enabled. Dash lengths use the preview stroke ratios and
+the opening view's height in target coordinates at a nominal 1000 pixels.
+The exact screen appearance varies with zoom and CAD display settings.
+The conversion report uses `DXF_LAYER_STYLES` when styles were exported and
+`DXF_GEOMETRY_ONLY` for unstyled exports.
+
+When using FreeCAD 26.3.0 with point entities, importing as individual part
+shapes avoids a Draft post-processing error assigning Placement to points.
 
 For GeoJSON-to-Shapefile exports, the multipart field `splitShapefile=true`
 allows a mixed drawing to use one Shapefile per geometry family in a single

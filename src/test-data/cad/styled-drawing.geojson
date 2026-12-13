@@ -1,0 +1,17 @@
+{
+  "type": "FeatureCollection",
+  "snapgisCadLayers": ["0", "معابر", "حدود", "محور", "خالی"],
+  "snapgisLayers": [
+    {"name":"0","id":"0","color":"#0ea5e9","width":3,"lineType":"solid"},
+    {"name":"معابر","id":"roads","color":"#ac4411","width":4,"lineType":"dashed","shared":true},
+    {"name":"حدود","id":"parcels","color":"#009966","width":2.5,"lineType":"dotted"},
+    {"name":"محور","id":"axis","color":"#ca229a","width":2,"lineType":"dash-dot"},
+    {"name":"خالی","id":"empty","color":"#000000","width":0.5,"lineType":"solid"}
+  ],
+  "features": [
+    {"type":"Feature","properties":{"Layer":"0"},"geometry":{"type":"LineString","coordinates":[[51.38,35.694],[51.40,35.694]]}},
+    {"type":"Feature","properties":{"Layer":"معابر"},"geometry":{"type":"LineString","coordinates":[[51.38,35.692],[51.40,35.692]]}},
+    {"type":"Feature","properties":{"Layer":"حدود"},"geometry":{"type":"Polygon","coordinates":[[[51.38,35.688],[51.40,35.688],[51.40,35.690],[51.38,35.690],[51.38,35.688]]]}},
+    {"type":"Feature","properties":{"Layer":"محور"},"geometry":{"type":"LineString","coordinates":[[51.38,35.686],[51.40,35.686]]}}
+  ]
+}

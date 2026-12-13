@@ -11,6 +11,7 @@ import warnings
 
 import cad_convert
 import format_convert
+from dxf_styles import drawing_styles, pen_size
 from dxf_layers import text_dxf_layers
 from cad_warnings import CadWarnings
 
@@ -79,6 +80,17 @@ class ConverterTests(unittest.TestCase):
             self.assertAlmostEqual(data["features"][0]["geometry"]["coordinates"][0], 51, places=5)
             self.assertTrue(data["snapgisCadImport"]["partial"])
             self.assertEqual(data["snapgisCadImport"]["warnings"][0]["code"], "CAD_MISSING_BLOCK")
+
+    def test_layer_styles_prefer_catalog_and_accept_legacy_feature_styles(self):
+        old = {"Layer": "roads", "width": 4, "color": "#ffaabb", "lineType": "dashed"}
+        layer = {**old, "name": "roads", "color": "#ffffff", "width": 0.5}
+        features = [(None, old)]
+        self.assertEqual(drawing_styles([], features)["roads"], old)
+        self.assertEqual(drawing_styles([layer], features)["roads"], layer)
+        self.assertEqual([pen_size(n) for n in (0.5, 1, 2.5, 3, 5, 12)], [5, 9, 25, 30, 50, 120])
+        for bad in ({"color": "white"}, {"width": True}, {"width": 99}, {"lineType": "evil\n0"}):
+            with self.assertRaises(ValueError):
+                drawing_styles([{**layer, **bad}], features)
 
     def test_dxf_round_trip_keeps_unicode_layers_and_empty_layer_records(self):
         import json

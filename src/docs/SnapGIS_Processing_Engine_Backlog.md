@@ -18,6 +18,8 @@
 
 ## Completed
 
+-   [x] Preserve cadastral RGB, lineweight and linetype by layer in individual and team DXF exports. See Format_CRS_Conversion.md.
+
 -   [x] Company-wide cadastral layer discovery and per-image team previews for individual and combined exports. See shared-layers and team-preview in business-openapi.ts.
 
 -   [x] Company spatial imagery with direct MinIO upload and tiled map previews

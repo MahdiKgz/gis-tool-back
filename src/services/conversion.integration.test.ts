@@ -303,3 +303,33 @@ integration("drawing Shapefile export keeps line and parcel layers with their ow
     await removeConversion(task.directory);
   }
 });
+
+integration("cadastral DXF keeps empty and shared layer styles at both geographic and UTM scales", async () => {
+  const data = JSON.parse(await fs.readFile("src/test-data/cad/styled-drawing.geojson", "utf8"));
+  const task = await fixture("dxf", data);
+  try {
+    for (const targetCRS of ["EPSG:4326", "EPSG:32639"]) {
+      const result = await runConversion({ ...task, targetCRS });
+      assert.ok(result.warnings.includes("DXF_LAYER_STYLES"));
+      assert.ok(!result.warnings.includes("DXF_GEOMETRY_ONLY"));
+      const text = await fs.readFile(conversionOutput(task), "utf8");
+      assert.ok(text.includes("$LWDISPLAY\n290\n1\n"));
+      const scale = Number(text.split("$LTSCALE\n40\n")[1]?.split("\n")[0]);
+      assert.ok(targetCRS === "EPSG:4326" ? scale > 0 && scale < 0.001 : scale > 1 && scale < 3);
+      for (const [name, rgb, kind, weight] of [
+        ["0", 0x0ea5e9, "CONTINUOUS", 30],
+        ["معابر", 0xac4411, "DASHED", 40],
+        ["حدود", 0x009966, "DOTTED", 25],
+        ["محور", 0xca229a, "DASHDOT", 20],
+        ["خالی", 0, "CONTINUOUS", 5],
+      ] as const) {
+        assert.ok(text.includes(`AcDbLayerTableRecord\n2\n${name}\n70\n0\n62\n7\n420\n${rgb}\n6\n${kind}\n370\n${weight}\n`));
+        assert.ok(text.includes(`AcDbLinetypeTableRecord\n2\n${kind}\n`));
+      }
+      assert.equal(text.match(/\n6\nBYLAYER\n62\n256\n370\n-1\n/g)?.length, 4);
+      assert.ok(text.includes("AcDbPolyline\n90\n4\n70\n129\n"));
+    }
+  } finally {
+    await removeConversion(task.directory);
+  }
+});
