@@ -42,6 +42,20 @@ export const businessPaths = {
   "/business/company/spatial-images": {
     get: operation("List the active company's shared spatial images and quota"),
   },
+  "/business/company/spatial-images/{imageId}/shared-layers": {
+    get: {
+      ...operation("Read saved layer definitions from other drawings in the active company"),
+      parameters: [id("imageId")],
+      description: "Across ready company images. Excludes the caller's current drawing, layer 0, linked copies and geometry.",
+    },
+  },
+  "/business/company/spatial-images/{imageId}/team-preview": {
+    get: {
+      ...operation("Owner: preview saved drawings of current members and the owner on one ready image"),
+      parameters: [id("imageId")],
+      description: "Each author has a separate revision, layer catalog and feature list. No review or geometry is changed.",
+    },
+  },
   "/business/company/spatial-images/{imageId}/drawing/analyze": {
     post: {
       ...operation("Check your current drawing without saving it or changing its review"),
@@ -62,13 +76,14 @@ export const businessPaths = {
         revision: { type: "integer", minimum: 0 },
         activeLayerId: { type: "string", description: "Required with layers. Must identify a listed layer." },
         layers: {
-          type: "array", minItems: 1, maxItems: 100,
-          description: "Include layer 0. IDs and trimmed names must be unique. Omit both layers and activeLayerId for legacy drawings.",
+          type: "array", minItems: 1, maxItems: 601,
+          description: "Include layer 0. Up to 100 local definitions plus snapshots of linked layers. IDs and trimmed names must be unique. Omit both layers and activeLayerId for legacy drawings.",
           items: {
             type: "object", required: ["id", "name", "color", "width", "lineType"],
             properties: {
               id: { type: "string", pattern: "^[A-Za-z0-9-]{1,64}$" },
               name: { type: "string", minLength: 1, maxLength: 64 },
+              shared: { type: "boolean", enum: [true], description: "A linked company layer with a fallback style" },
               color: { type: "string", pattern: "^#[a-fA-F0-9]{6}$" },
               width: { type: "number", minimum: 0.5, maximum: 12, description: "Screen pixels" },
               lineType: { type: "string", enum: ["solid", "dashed", "dotted", "dash-dot"] },

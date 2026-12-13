@@ -18,6 +18,8 @@
 
 ## Completed
 
+-   [x] Company-wide cadastral layer discovery and per-image team previews for individual and combined exports. See shared-layers and team-preview in business-openapi.ts.
+
 -   [x] Company spatial imagery with direct MinIO upload and tiled map previews
 -   [x] Image-based cadastral drawing for company accounts
 -   [x] Personal cadastral draft checks, layer-aware issue groups and optional private repair jobs before saving. See the drawing/analyze operation in business-openapi.ts.

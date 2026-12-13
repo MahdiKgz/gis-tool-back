@@ -12,6 +12,7 @@ import { PLANS } from "../services/business-plan.service";
 import * as company from "../services/company.service";
 import { getAdminReports } from "../services/admin-reports.service";
 import * as imagery from "../services/spatial-image.service";
+import { companyLayers, teamPreview } from "../services/cadastral-team.service";
 import * as drawing from "../services/cadastral-drawing.service";
 
 const router = express.Router();
@@ -88,6 +89,14 @@ router.get(
 router.get(
   "/company/spatial-images",
   handle((req) => imagery.listSpatialImages(getAuthenticatedUserId(req))),
+);
+router.get(
+  "/company/spatial-images/:imageId/shared-layers",
+  handle((req) => companyLayers(getAuthenticatedUserId(req), company.parseBusinessId(req.params.imageId))),
+);
+router.get(
+  "/company/spatial-images/:imageId/team-preview",
+  handle((req) => teamPreview(getAuthenticatedUserId(req), company.parseBusinessId(req.params.imageId))),
 );
 router.get(
   "/company/spatial-images/:imageId/drawing",

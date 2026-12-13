@@ -6,6 +6,7 @@ type DrawingLayer = {
   name: string;
   color: string;
   width: number;
+  shared?: true;
   lineType: "solid" | "dashed" | "dotted" | "dash-dot";
 };
 
@@ -13,11 +14,13 @@ const invalid = () => new AppError(400, "مشخصات لایه‌های ترسی
 
 export function parseLayers(input: unknown, activeLayerId: unknown) {
   if (input === undefined && activeLayerId === undefined) return undefined;
-  if (!Array.isArray(input) || !input.length || input.length > 100) throw invalid();
+  // A personal drawing may reference one additional layer per feature and one active layer.
+  if (!Array.isArray(input) || !input.length || input.length > 601) throw invalid();
+  let owned = 0;
   const ids = new Set<string>();
   const names = new Set<string>();
   const layers: DrawingLayer[] = input.map((item: unknown) => {
-    const { id, name, color, width, lineType } = (item ?? {}) as Partial<DrawingLayer>;
+    const { id, name, color, width, lineType, shared } = (item ?? {}) as Partial<DrawingLayer>;
     if (typeof id !== "string" || !/^[a-z\d-]{1,64}$/i.test(id) || ids.has(id) ||
         typeof name !== "string" || !name.trim() || name.length > 64 ||
         /[\u0000-\u001f]/.test(name) || names.has(name.trim().toLowerCase()) ||
@@ -25,9 +28,11 @@ export function parseLayers(input: unknown, activeLayerId: unknown) {
         typeof width !== "number" || !Number.isFinite(width) || width < 0.5 || width > 12 ||
         !lineType || !["solid", "dashed", "dotted", "dash-dot"].includes(lineType))
       throw invalid();
+    if (shared !== undefined && (shared !== true || id === "0")) throw invalid();
+    if (!shared && ++owned > 100) throw invalid();
     ids.add(id);
     names.add(name.trim().toLowerCase());
-    return { id, name: name.trim(), color, width, lineType };
+    return { id, name: name.trim(), color, width, lineType, ...(shared && { shared }) };
   });
   if (!ids.has("0") || typeof activeLayerId !== "string" || !ids.has(activeLayerId)) throw invalid();
   return { layers, activeLayerId, ids };
