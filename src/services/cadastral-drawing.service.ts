@@ -2,25 +2,27 @@ import type { Prisma } from "@prisma/client";
 import kinks from "@turf/kinks";
 import { polygon } from "@turf/helpers";
 import { AppError } from "../middlewares/errorHandler";
+import { parseLayerId, parseLayers, readDrawingData } from "./cadastral-layers";
 import { lockCompany } from "./company.service";
 import { database } from "./database.service";
 import { activeCompany } from "./spatial-image.service";
 
 type Vertex = [number, number];
-type Shape = { id: string; kind: "line" | "parcel"; vertices: Vertex[] };
+type Shape = { id: string; layerId?: string; kind: "line" | "parcel"; vertices: Vertex[] };
 
 const invalid = () => new AppError(400, "هندسهٔ ترسیم معتبر نیست.", "INVALID_DRAWING");
 const conflict = () => new AppError(409, "این ترسیم در پنجره‌ای دیگر تغییر کرده است.", "DRAWING_CONFLICT");
 
 export const parseDrawing = (body: unknown) => {
-  const { revision, features } = (body ?? {}) as { revision?: unknown; features?: unknown };
+  const { revision, features, layers, activeLayerId } = (body ?? {}) as Record<string, unknown>;
+  const style = parseLayers(layers, activeLayerId);
   if (typeof revision !== "number" || !Number.isInteger(revision) ||
       revision < 0 || revision >= 2_147_483_647 || !Array.isArray(features) || features.length > 500)
     throw invalid();
   const ids = new Set<string>();
   let total = 0;
   const shapes: Shape[] = features.map((value: unknown) => {
-    const { id, kind, vertices } = (value ?? {}) as Partial<Shape>;
+    const { id, kind, vertices, layerId } = (value ?? {}) as Partial<Shape>;
     if (typeof id !== "string" || !/^[a-z\d-]{1,64}$/i.test(id) || ids.has(id) ||
         (kind !== "line" && kind !== "parcel") || !Array.isArray(vertices) ||
         vertices.length < (kind === "line" ? 2 : 3) || vertices.length > 1000)
@@ -48,9 +50,12 @@ export const parseDrawing = (body: unknown) => {
       }, 0);
       if (signed === 0 || kinks(polygon([ring])).features.length) throw invalid();
     }
-    return { id, kind, vertices: points };
+    return { id, kind, vertices: points, ...parseLayerId(layerId, style?.ids) };
   });
-  return { revision, features: shapes };
+  return {
+    revision, features: shapes,
+    ...(style && { layers: style.layers, activeLayerId: style.activeLayerId }),
+  };
 };
 
 const requireReadyImage = async (tx: Prisma.TransactionClient, imageId: string, companyId: string) => {
@@ -65,12 +70,13 @@ export const getCadastralDrawing = async (userId: string, imageId: string) => {
     where: { imageId_userId: { imageId, userId } },
     select: { revision: true, features: true },
   });
-  return drawing ?? { revision: 0, features: [] };
+  return drawing ? { ...drawing, ...readDrawingData(drawing.features) } : { revision: 0, features: [] };
 };
 
 export const saveCadastralDrawing = async (userId: string, imageId: string, body: unknown) => {
   const company = await activeCompany(database, userId);
-  const { revision, features } = parseDrawing(body);
+  const { revision, ...document } = parseDrawing(body);
+  const features = document.layers ? document : document.features;
   return database.$transaction(async (tx) => {
     await lockCompany(tx, company.id);
     if ((await activeCompany(tx, userId)).id !== company.id)
@@ -82,11 +88,18 @@ export const saveCadastralDrawing = async (userId: string, imageId: string, body
       const created = await tx.cadastralDrawing.createMany({ data: { imageId, userId, features }, skipDuplicates: true });
       if (!created.count) throw conflict();
     } else {
+      // An older editor must not silently erase the layer catalog on save.
+      if (!document.layers) {
+        const current = await tx.cadastralDrawing.findUnique({
+          where: { imageId_userId: { imageId, userId } }, select: { features: true },
+        });
+        if (current && !Array.isArray(current.features)) throw conflict();
+      }
       const updated = await tx.cadastralDrawing.updateMany({
         where: { imageId, userId, revision }, data: { features, revision: { increment: 1 } },
       });
       if (!updated.count) throw conflict();
     }
-    return { revision: revision + 1, features };
+    return { revision: revision + 1, ...document };
   });
 };

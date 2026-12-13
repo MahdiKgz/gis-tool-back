@@ -52,10 +52,26 @@ export const businessPaths = {
       parameters: [id("imageId")],
       requestBody: body({
         revision: { type: "integer", minimum: 0 },
+        activeLayerId: { type: "string", description: "Required with layers. Must identify a listed layer." },
+        layers: {
+          type: "array", minItems: 1, maxItems: 100,
+          description: "Include layer 0. IDs and trimmed names must be unique. Omit both layers and activeLayerId for legacy drawings.",
+          items: {
+            type: "object", required: ["id", "name", "color", "width", "lineType"],
+            properties: {
+              id: { type: "string", pattern: "^[A-Za-z0-9-]{1,64}$" },
+              name: { type: "string", minLength: 1, maxLength: 64 },
+              color: { type: "string", pattern: "^#[a-fA-F0-9]{6}$" },
+              width: { type: "number", minimum: 0.5, maximum: 12, description: "Screen pixels" },
+              lineType: { type: "string", enum: ["solid", "dashed", "dotted", "dash-dot"] },
+            },
+          },
+        },
         features: {
           type: "array", maxItems: 500, items: {
             type: "object", required: ["id", "kind", "vertices"], properties: {
               id: { type: "string", maxLength: 64 },
+              layerId: { type: "string", description: "References a listed layer. Defaults to layer 0." },
               kind: { type: "string", enum: ["line", "parcel"] },
               vertices: {
                 type: "array", minItems: 2, maxItems: 1000,

@@ -24,3 +24,27 @@ test("rejects out-of-range coordinates, repeated vertices, collinear rings and c
     assert.throws(() => parseDrawing({ revision: 1, features: [{ ...parcel, vertices }] }), { code: "INVALID_DRAWING" });
   }
 });
+
+const base = { id: "0", name: "0", color: "#0ea5e9", width: 3, lineType: "solid" };
+const roads = { id: "a", name: "معابر", color: "#f00aaa", width: 1.5, lineType: "dash-dot" };
+const layered = {
+  revision: 1, layers: [base, roads], activeLayerId: roads.id,
+  features: [parcel, { ...line, layerId: roads.id }],
+};
+
+test("keeps layers, including empty layers, and normalizes layer names", () => {
+  assert.deepEqual(parseDrawing(layered), layered);
+  assert.deepEqual(parseDrawing({ ...layered, features: [], layers: [base, { ...roads, name: " معابر " }] }),
+    { ...layered, features: [] });
+});
+
+test("rejects duplicate names, ids, invalid styles and unknown layer references", () => {
+  for (const patch of [
+    { layers: [] }, { layers: [roads] }, { activeLayerId: "unknown" },
+    { features: [{ ...line, layerId: "unknown" }] },
+    ...[{ id: "0" }, { name: " 0 " }, { name: " " }, { width: -1 }, { width: NaN },
+      { lineType: "weird" }, { color: "red" }].map((change) => ({ layers: [base, { ...roads, ...change }] })),
+  ]) {
+    assert.throws(() => parseDrawing({ ...layered, ...patch }), { code: "INVALID_DRAWING_LAYERS" });
+  }
+});

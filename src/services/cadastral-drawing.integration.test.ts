@@ -54,20 +54,38 @@ integration("cadastral drawings are personal, image-scoped, company-gated and re
     },
     ...(drawing ? { body: JSON.stringify(drawing) } : {}),
   });
-  const features = [{ id: "parcel", kind: "parcel", vertices: [[51, 35], [52, 35], [52, 36], [51, 36]] }];
+  const layers = [
+    { id: "0", name: "0", color: "#0ea5e9", width: 3, lineType: "solid" },
+    { id: "survey", name: "نقشه‌برداری", color: "#16a34a", width: 2, lineType: "dotted" },
+  ];
+  const layerSettings = { layers, activeLayerId: "survey" };
+  const features = [
+    { id: "parcel", layerId: "survey", kind: "parcel", vertices: [[51, 35], [52, 35], [52, 36], [51, 36]] },
+  ];
   assert.equal((await request(outsider)).status, 404);
   assert.equal((await request(memberId, undefined, processing.id)).status, 404);
   assert.deepEqual((await (await request(memberId)).json()).data, { revision: 0, features: [] });
 
   const requests = await Promise.all([
-    request(memberId, { revision: 0, features }),
-    request(memberId, { revision: 0, features }),
+    request(memberId, { revision: 0, features, ...layerSettings }),
+    request(memberId, { revision: 0, features, ...layerSettings }),
   ]);
   assert.deepEqual(requests.map(({ status }) => status).sort(), [200, 409]);
-  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 1, features });
+  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 1, features, ...layerSettings });
   assert.deepEqual((await (await request(ownerId)).json()).data, { revision: 0, features: [] });
-  assert.equal((await request(memberId, { revision: 1, features: [] })).status, 200);
-  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 2, features: [] });
+  assert.equal((await request(memberId, { revision: 1, features: [] })).status, 409);
+
+  // A legacy drawing can acquire a layer catalog without rewriting its geometry.
+  const legacy = [{ id: "legacy", kind: "line", vertices: [[51, 35], [52, 36]] }];
+  assert.equal((await request(ownerId, { revision: 0, features: legacy })).status, 200);
+  assert.deepEqual((await (await request(ownerId)).json()).data.features, legacy);
+  assert.equal((await request(ownerId, { revision: 1, features: legacy, ...layerSettings })).status, 200);
+  const upgraded = (await (await request(ownerId)).json()).data;
+  assert.deepEqual(upgraded.layers, layers);
+  assert.deepEqual(upgraded.features, legacy);
+
+  assert.equal((await request(memberId, { revision: 1, features: [], ...layerSettings })).status, 200);
+  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 2, features: [], ...layerSettings });
 
   await database.companyMember.delete({ where: { userId: memberId } });
   assert.equal((await request(memberId)).status, 403);
