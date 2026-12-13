@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
@@ -62,10 +63,13 @@ integration("cadastral drawings are personal, image-scoped, company-gated and re
   const layerSettings = { layers, activeLayerId: "survey" };
   const features = [
     { id: "parcel", layerId: "survey", kind: "parcel", vertices: [[51, 35], [52, 35], [52, 36], [51, 36]] },
+    { id: "survey-point", kind: "point", vertices: [[51.5, 35.5]] },
   ];
   assert.equal((await request(outsider)).status, 404);
   assert.equal((await request(memberId, undefined, processing.id)).status, 404);
-  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 0, features: [] });
+  assert.deepEqual((await (await request(memberId)).json()).data, {
+    revision: 0, features: [], reviewStatus: "pending",
+  });
 
   const checkDraft = (userId: string, draft: object[]) => fetch(`${base}/${image.id}/drawing/analyze`, {
     method: "POST",
@@ -99,8 +103,16 @@ integration("cadastral drawings are personal, image-scoped, company-gated and re
     request(memberId, { revision: 0, features, ...layerSettings }),
   ]);
   assert.deepEqual(requests.map(({ status }) => status).sort(), [200, 409]);
-  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 1, features, ...layerSettings });
-  assert.deepEqual((await (await request(ownerId)).json()).data, { revision: 0, features: [] });
+  const savedDrawing = (await (await request(memberId)).json()).data;
+  assert.equal(savedDrawing.revision, 1);
+  assert.deepEqual(savedDrawing.features, features);
+  assert.deepEqual(savedDrawing.layers, layers);
+  assert.equal(savedDrawing.activeLayerId, "survey");
+  assert.equal(savedDrawing.reviewStatus, "pending");
+  assert.deepEqual((await (await request(ownerId)).json()).data, {
+    revision: 0, features: [], reviewStatus: "pending",
+  });
+
   assert.equal((await request(memberId, { revision: 1, features: [] })).status, 409);
 
   // A legacy drawing can acquire a layer catalog without rewriting its geometry.
@@ -112,8 +124,69 @@ integration("cadastral drawings are personal, image-scoped, company-gated and re
   assert.deepEqual(upgraded.layers, layers);
   assert.deepEqual(upgraded.features, legacy);
 
-  assert.equal((await request(memberId, { revision: 1, features: [], ...layerSettings })).status, 200);
-  assert.deepEqual((await (await request(memberId)).json()).data, { revision: 2, features: [], ...layerSettings });
+  const ownerHeaders = {
+    Authorization: `Bearer ${createAccessToken({ id: ownerId, roles: ["user"] })}`,
+    "Content-Type": "application/json",
+  };
+  const managedBase = `${base}/${image.id}/drawings/${memberId}`;
+  const managedList = await fetch(`${base}/${image.id}/drawings`, { headers: ownerHeaders });
+  assert.equal(managedList.status, 200);
+  const summaries = (await managedList.json()).data;
+  assert.deepEqual(summaries.map((item: { userId: string }) => item.userId), [memberId]);
+  assert.equal(summaries[0].featureCount, 2);
+  const approved = await fetch(`${managedBase}/review`, {
+    method: "PATCH", headers: ownerHeaders,
+    body: JSON.stringify({ revision: 1, decision: "approved" }),
+  });
+  assert.equal(approved.status, 200);
+  assert.equal((await approved.json()).data.reviewStatus, "approved");
+
+  const analyzed = await fetch(`${managedBase}/analyze`, {
+    method: "POST", headers: ownerHeaders, body: JSON.stringify({ revision: 1 }),
+  });
+  assert.equal(analyzed.status, 201);
+  const analysisBody = await analyzed.json();
+  assert.equal(analysisBody.data.status, "dry-run-complete");
+  const { deleteAnalysis, getAnalysis, markAnalysisCompleted } = await import("./analysis-store.service");
+  const analysis = await getAnalysis(analysisBody.data.jobId);
+  assert.ok(analysis);
+  const outputDirectory = path.resolve("uploads/cleaned_files");
+  await fs.mkdir(outputDirectory, { recursive: true });
+  const outputPath = path.join(outputDirectory, `managed-${analysis.id}.geojson`);
+  const collection = {
+    type: "FeatureCollection",
+    features: features.map(({ id, kind, vertices }) => ({
+      type: "Feature", id, properties: { id, kind },
+      geometry: kind === "point"
+        ? { type: "Point", coordinates: vertices[0] }
+        : { type: "Polygon", coordinates: [[...vertices, vertices[0]]] },
+    })),
+  };
+  await fs.writeFile(outputPath, JSON.stringify(collection));
+  await markAnalysisCompleted(analysis.id, {
+    outputFileName: `managed-${analysis.id}.geojson`, outputFilePath: outputPath,
+  });
+  t.after(async () => {
+    await fs.rm(outputPath, { force: true });
+    await fs.rm(analysis.jobData.filePath, { force: true });
+    await deleteAnalysis(analysis.id);
+  });
+  const applied = await fetch(`${managedBase}/apply-repair`, {
+    method: "POST", headers: ownerHeaders,
+    body: JSON.stringify({ revision: 1, jobId: analysis.id }),
+  });
+  assert.equal(applied.status, 200);
+  const repaired = (await applied.json()).data;
+  assert.equal(repaired.revision, 2);
+  assert.deepEqual(repaired.layers, layers);
+  assert.deepEqual(repaired.features, features);
+
+  assert.equal((await request(memberId, { revision: 2, features: [], ...layerSettings })).status, 200);
+  const memberDrawing = (await (await request(memberId)).json()).data;
+  assert.equal(memberDrawing.revision, 3);
+  assert.deepEqual(memberDrawing.features, []);
+  assert.deepEqual(memberDrawing.layers, layers);
+  assert.equal(memberDrawing.reviewStatus, "pending");
 
   await database.companyMember.delete({ where: { userId: memberId } });
   assert.equal((await request(memberId)).status, 403);

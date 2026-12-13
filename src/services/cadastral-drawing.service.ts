@@ -1,18 +1,42 @@
 import type { Prisma } from "@prisma/client";
 import kinks from "@turf/kinks";
 import { polygon } from "@turf/helpers";
+import fs from "node:fs/promises";
 import { AppError } from "../middlewares/errorHandler";
+import { getAnalysis, deleteAnalysis } from "./analysis-store.service";
 import { inspectDrawing, storeDrawingAnalysis } from "./cadastral-analysis.service";
 import { parseLayerId, parseLayers, readDrawingData } from "./cadastral-layers";
 import { lockCompany } from "./company.service";
 import { database } from "./database.service";
+import { buildPublicHealResult, resolveHealedOutput } from "./heal-result.service";
+import {
+  materializeStoredFile,
+  removeStoredFile,
+} from "./object-storage.service";
+import { compactReport } from "./public-report.service";
 import { activeCompany } from "./spatial-image.service";
 
 type Vertex = [number, number];
-type Shape = { id: string; layerId?: string; kind: "line" | "parcel"; vertices: Vertex[] };
+type Shape = { id: string; layerId?: string; kind: "point" | "line" | "parcel"; vertices: Vertex[] };
+type ReviewDecision = "approved" | "rejected";
+type DrawingFeatureCollection = {
+  type: "FeatureCollection";
+  features: Array<{
+    type: "Feature";
+    id?: string | number;
+    properties?: Record<string, unknown> | null;
+    geometry?:
+      | { type: "Point"; coordinates: unknown }
+      | { type: "LineString"; coordinates: unknown[] }
+      | { type: "Polygon"; coordinates: unknown[][] }
+      | { type: string; coordinates?: unknown };
+  }>;
+};
 
 const invalid = () => new AppError(400, "هندسهٔ ترسیم معتبر نیست.", "INVALID_DRAWING");
 const conflict = () => new AppError(409, "این ترسیم در پنجره‌ای دیگر تغییر کرده است.", "DRAWING_CONFLICT");
+const managedNotFound = () =>
+  new AppError(404, "ترسیم همکار پیدا نشد.", "MANAGED_DRAWING_NOT_FOUND");
 
 export const parseDrawing = (body: unknown) => {
   const { revision, features, layers, activeLayerId } = (body ?? {}) as Record<string, unknown>;
@@ -25,8 +49,9 @@ export const parseDrawing = (body: unknown) => {
   const shapes: Shape[] = features.map((value: unknown) => {
     const { id, kind, vertices, layerId } = (value ?? {}) as Partial<Shape>;
     if (typeof id !== "string" || !/^[a-z\d-]{1,64}$/i.test(id) || ids.has(id) ||
-        (kind !== "line" && kind !== "parcel") || !Array.isArray(vertices) ||
-        vertices.length < (kind === "line" ? 2 : 3) || vertices.length > 1000)
+        (kind !== "point" && kind !== "line" && kind !== "parcel") || !Array.isArray(vertices) ||
+        vertices.length < (kind === "point" ? 1 : kind === "line" ? 2 : 3) ||
+        (kind === "point" && vertices.length !== 1) || vertices.length > 1000)
       throw invalid();
     ids.add(id);
     total += vertices.length;
@@ -64,14 +89,142 @@ const requireReadyImage = async (tx: Prisma.TransactionClient, imageId: string, 
   if (!image) throw new AppError(404, "تصویر آمادهٔ ترسیم پیدا نشد.", "DRAWING_IMAGE_NOT_FOUND");
 };
 
+const requireOwner = async (userId: string) => {
+  const company = await activeCompany(database, userId);
+  if (company.ownerId !== userId)
+    throw new AppError(403, "فقط مدیر شرکت به بررسی ترسیم‌ها دسترسی دارد.", "COMPANY_OWNER_REQUIRED");
+  return company;
+};
+
+const requireManagedUser = async (
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  userId: string,
+) => {
+  const member = await tx.companyMember.findFirst({
+    where: { companyId, userId },
+    select: { user: { select: { id: true, name: true, phone: true } } },
+  });
+  if (!member) throw managedNotFound();
+  return member.user;
+};
+
+const drawingFromGeoJson = (
+  collection: DrawingFeatureCollection,
+  original: ReturnType<typeof parseDrawing>,
+) => {
+  // Repairs may strip custom GeoJSON properties. Restore membership by stable feature id.
+  const membership = new Map(original.features.map(({ id, layerId }) => [id, layerId]));
+  const features = collection.features.map((feature, index) => {
+    const id = feature.properties?.id;
+    if (typeof id !== "string")
+      throw new AppError(422, `عارضهٔ ${index + 1} شناسهٔ معتبر ندارد.`, "HEALED_DRAWING_INVALID");
+    const geometry = feature.geometry;
+    if (geometry?.type === "Point" && Array.isArray(geometry.coordinates))
+      return { id, kind: "point" as const, vertices: [geometry.coordinates] };
+    if (geometry?.type === "LineString" && Array.isArray(geometry.coordinates))
+      return { id, kind: "line" as const, vertices: geometry.coordinates };
+    if (geometry?.type === "Polygon" && Array.isArray(geometry.coordinates) &&
+        geometry.coordinates.length === 1 && Array.isArray(geometry.coordinates[0])) {
+      const ring = geometry.coordinates[0] as unknown[];
+      const first = ring[0] as unknown[] | undefined;
+      const last = ring.at(-1) as unknown[] | undefined;
+      const vertices = ring.length > 1 && first?.[0] === last?.[0] && first?.[1] === last?.[1]
+        ? ring.slice(0, -1) : ring;
+      return { id, kind: "parcel" as const, vertices };
+    }
+    throw new AppError(
+      422,
+      "خروجی ترمیم شامل هندسه‌ای است که در ابزار ترسیم قابل نمایش نیست.",
+      "HEALED_DRAWING_UNSUPPORTED",
+    );
+  });
+  return parseDrawing({
+    ...original,
+    features: features.map((feature) => ({ ...feature, layerId: membership.get(feature.id) })),
+  });
+};
+
+const analysisSummary = async (analysisId: string | null) => {
+  if (!analysisId) return null;
+  const analysis = await getAnalysis(analysisId);
+  if (!analysis) return null;
+  return {
+    jobId: analysis.id,
+    status: analysis.healStatus,
+    progress: analysis.healProgress,
+    issuesFound: analysis.report.summary.issuesFound,
+    issueGroups: analysis.report.summary.issueGroups,
+    analyzedAt: analysis.createdAt,
+    result: analysis.healStatus === "completed" ? buildPublicHealResult(analysis) : null,
+  };
+};
+
 export const getCadastralDrawing = async (userId: string, imageId: string) => {
   const { id: companyId } = await activeCompany(database, userId);
   await requireReadyImage(database, imageId, companyId);
   const drawing = await database.cadastralDrawing.findUnique({
     where: { imageId_userId: { imageId, userId } },
-    select: { revision: true, features: true },
+    select: {
+      revision: true,
+      features: true,
+      reviewStatus: true,
+      reviewedAt: true,
+      analysisId: true,
+      analysisRevision: true,
+      repairAppliedAt: true,
+    },
   });
-  return drawing ? { ...drawing, ...readDrawingData(drawing.features) } : { revision: 0, features: [] };
+  return drawing
+    ? { ...drawing, ...readDrawingData(drawing.features) }
+    : { revision: 0, features: [], reviewStatus: "pending" };
+};
+
+export const listManagedDrawings = async (ownerId: string, imageId: string) => {
+  const company = await requireOwner(ownerId);
+  await requireReadyImage(database, imageId, company.id);
+  const drawings = await database.cadastralDrawing.findMany({
+    where: { imageId, image: { companyId: company.id }, userId: { not: ownerId } },
+    orderBy: { updatedAt: "desc" },
+    select: {
+      userId: true,
+      revision: true,
+      features: true,
+      reviewStatus: true,
+      reviewedAt: true,
+      analysisId: true,
+      analysisRevision: true,
+      repairAppliedAt: true,
+      updatedAt: true,
+      user: { select: { name: true, phone: true } },
+    },
+  });
+  return Promise.all(drawings.map(async ({ features, analysisId, ...drawing }) => ({
+    ...drawing,
+    featureCount: readDrawingData(features).features.length,
+    analysis: await analysisSummary(analysisId),
+  })));
+};
+
+export const getManagedDrawing = async (ownerId: string, imageId: string, targetUserId: string) => {
+  const company = await requireOwner(ownerId);
+  await requireReadyImage(database, imageId, company.id);
+  const user = await requireManagedUser(database, company.id, targetUserId);
+  const drawing = await database.cadastralDrawing.findUnique({
+    where: { imageId_userId: { imageId, userId: targetUserId } },
+    select: {
+      revision: true,
+      features: true,
+      reviewStatus: true,
+      reviewedAt: true,
+      analysisId: true,
+      analysisRevision: true,
+      repairAppliedAt: true,
+      updatedAt: true,
+    },
+  });
+  if (!drawing) throw managedNotFound();
+  return { ...drawing, ...readDrawingData(drawing.features), user, analysis: await analysisSummary(drawing.analysisId) };
 };
 
 // Inspect the editor snapshot without changing the saved revision or a manager's review.
@@ -110,10 +263,149 @@ export const saveCadastralDrawing = async (userId: string, imageId: string, body
         if (current && !Array.isArray(current.features)) throw conflict();
       }
       const updated = await tx.cadastralDrawing.updateMany({
-        where: { imageId, userId, revision }, data: { features, revision: { increment: 1 } },
+        where: { imageId, userId, revision },
+        data: {
+          features,
+          revision: { increment: 1 },
+          reviewStatus: "pending",
+          reviewedAt: null,
+          reviewedById: null,
+          analysisId: null,
+          analysisRevision: null,
+          analyzedAt: null,
+          repairAppliedAt: null,
+        },
       });
       if (!updated.count) throw conflict();
     }
     return { revision: revision + 1, ...document };
   });
+};
+
+export const reviewManagedDrawing = async (
+  ownerId: string,
+  imageId: string,
+  targetUserId: string,
+  body: unknown,
+) => {
+  const { revision, decision } = (body ?? {}) as { revision?: unknown; decision?: unknown };
+  if (!Number.isInteger(revision) || (decision !== "approved" && decision !== "rejected"))
+    throw new AppError(400, "درخواست بررسی ترسیم معتبر نیست.", "INVALID_DRAWING_REVIEW");
+  const company = await requireOwner(ownerId);
+  await requireReadyImage(database, imageId, company.id);
+  await requireManagedUser(database, company.id, targetUserId);
+  const updated = await database.cadastralDrawing.updateMany({
+    where: { imageId, userId: targetUserId, revision: revision as number },
+    data: {
+      reviewStatus: decision as ReviewDecision,
+      reviewedAt: new Date(),
+      reviewedById: ownerId,
+    },
+  });
+  if (!updated.count) throw conflict();
+  return getManagedDrawing(ownerId, imageId, targetUserId);
+};
+
+export const analyzeManagedDrawing = async (
+  ownerId: string,
+  imageId: string,
+  targetUserId: string,
+  body: unknown,
+) => {
+  const { revision } = (body ?? {}) as { revision?: unknown };
+  if (!Number.isInteger(revision))
+    throw new AppError(400, "نسخهٔ ترسیم معتبر نیست.", "INVALID_DRAWING_REVISION");
+  const company = await requireOwner(ownerId);
+  await requireReadyImage(database, imageId, company.id);
+  const user = await requireManagedUser(database, company.id, targetUserId);
+  const drawing = await database.cadastralDrawing.findUnique({
+    where: { imageId_userId: { imageId, userId: targetUserId } },
+    select: { revision: true, features: true, analysisId: true },
+  });
+  if (!drawing || drawing.revision !== revision) throw conflict();
+  if (drawing.analysisId) {
+    const currentAnalysis = await getAnalysis(drawing.analysisId);
+    if (currentAnalysis && ["queued", "processing"].includes(currentAnalysis.healStatus))
+      throw new AppError(
+        409,
+        "ترمیم این نسخه هنوز در حال پردازش است.",
+        "DRAWING_ANALYSIS_ACTIVE",
+      );
+  }
+  const parsed = parseDrawing({ revision, ...readDrawingData(drawing.features) });
+  const { collection, report } = inspectDrawing(parsed.features);
+  const analysis = await storeDrawingAnalysis(ownerId, `ترسیم ${user.name}.geojson`, collection, report);
+  const updated = await database.cadastralDrawing.updateMany({
+    where: { imageId, userId: targetUserId, revision: parsed.revision },
+    data: {
+      analysisId: analysis.id,
+      analysisRevision: parsed.revision,
+      analyzedAt: new Date(),
+      repairAppliedAt: null,
+    },
+  });
+  if (!updated.count) {
+    await deleteAnalysis(analysis.id);
+    await removeStoredFile(analysis.jobData.filePath);
+    throw conflict();
+  }
+  return {
+    jobId: analysis.id,
+    status: analysis.healStatus,
+    revision,
+    report: compactReport(report),
+    heal: { method: "POST", path: `/api/heal/${analysis.id}` },
+  };
+};
+
+export const applyManagedDrawingRepair = async (
+  ownerId: string,
+  imageId: string,
+  targetUserId: string,
+  body: unknown,
+) => {
+  const { revision, jobId } = (body ?? {}) as { revision?: unknown; jobId?: unknown };
+  if (!Number.isInteger(revision) || typeof jobId !== "string")
+    throw new AppError(400, "درخواست اعمال ترمیم معتبر نیست.", "INVALID_REPAIR_APPLY");
+  const company = await requireOwner(ownerId);
+  await requireReadyImage(database, imageId, company.id);
+  await requireManagedUser(database, company.id, targetUserId);
+  const drawing = await database.cadastralDrawing.findUnique({
+    where: { imageId_userId: { imageId, userId: targetUserId } },
+    select: { revision: true, features: true, analysisId: true, analysisRevision: true },
+  });
+  if (!drawing || drawing.revision !== revision || drawing.analysisRevision !== revision ||
+      drawing.analysisId !== jobId) throw conflict();
+  const analysis = await getAnalysis(jobId);
+  if (!analysis || analysis.ownerId !== ownerId) throw managedNotFound();
+  if (analysis.healStatus !== "completed")
+    throw new AppError(409, "ترمیم هنوز کامل نشده است.", "DRAWING_REPAIR_NOT_READY");
+  const output = resolveHealedOutput(analysis);
+  if (!output)
+    throw new AppError(410, "خروجی ترمیم در دسترس نیست.", "DRAWING_REPAIR_EXPIRED");
+  const materialized = await materializeStoredFile(output.filePath, output.fileName);
+  try {
+    const collection = JSON.parse(
+      await fs.readFile(materialized.filePath, "utf8"),
+    ) as DrawingFeatureCollection;
+    if (collection.type !== "FeatureCollection" || !Array.isArray(collection.features))
+      throw new AppError(422, "خروجی ترمیم معتبر نیست.", "HEALED_DRAWING_INVALID");
+    const original = parseDrawing({ revision, ...readDrawingData(drawing.features) });
+    const { revision: previousRevision, ...healed } = drawingFromGeoJson(collection, original);
+    const updated = await database.cadastralDrawing.updateMany({
+      where: { imageId, userId: targetUserId, revision: previousRevision, analysisId: jobId },
+      data: {
+        features: healed.layers ? healed : healed.features,
+        revision: { increment: 1 },
+        reviewStatus: "pending",
+        reviewedAt: null,
+        reviewedById: null,
+        repairAppliedAt: new Date(),
+      },
+    });
+    if (!updated.count) throw conflict();
+    return getManagedDrawing(ownerId, imageId, targetUserId);
+  } finally {
+    await materialized.cleanup();
+  }
 };

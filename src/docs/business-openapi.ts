@@ -95,9 +95,9 @@ export const businessPaths = {
             type: "object", required: ["id", "kind", "vertices"], properties: {
               id: { type: "string", maxLength: 64 },
               layerId: { type: "string", description: "References a listed layer. Defaults to layer 0." },
-              kind: { type: "string", enum: ["line", "parcel"] },
+              kind: { type: "string", enum: ["point", "line", "parcel"] },
               vertices: {
-                type: "array", minItems: 2, maxItems: 1000,
+                type: "array", minItems: 1, maxItems: 1000,
                 items: { type: "array", minItems: 2, maxItems: 2, items: { type: "number" } },
               },
             },
@@ -105,6 +105,21 @@ export const businessPaths = {
         },
       }, ["revision", "features"]),
     },
+  },
+  "/business/company/spatial-images/{imageId}/drawings": {
+    get: operation("Owner: list member drawings for a ready company image, with review and topology status"),
+  },
+  "/business/company/spatial-images/{imageId}/drawings/{userId}": {
+    get: operation("Owner: read one current member drawing for map review"),
+  },
+  "/business/company/spatial-images/{imageId}/drawings/{userId}/review": {
+    patch: operation("Owner: approve or reject an exact drawing revision"),
+  },
+  "/business/company/spatial-images/{imageId}/drawings/{userId}/analyze": {
+    post: operation("Owner: run the topology dry-run against an exact drawing revision"),
+  },
+  "/business/company/spatial-images/{imageId}/drawings/{userId}/apply-repair": {
+    post: operation("Owner: apply the completed healing output if the drawing revision is still current"),
   },
   "/business/company/spatial-images/presign": {
     post: {

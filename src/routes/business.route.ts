@@ -104,6 +104,47 @@ router.get(
     getAuthenticatedUserId(req), company.parseBusinessId(req.params.imageId),
   )),
 );
+router.get(
+  "/company/spatial-images/:imageId/drawings",
+  handle((req) => drawing.listManagedDrawings(
+    getAuthenticatedUserId(req), company.parseBusinessId(req.params.imageId),
+  )),
+);
+router.get(
+  "/company/spatial-images/:imageId/drawings/:userId",
+  handle((req) => drawing.getManagedDrawing(
+    getAuthenticatedUserId(req),
+    company.parseBusinessId(req.params.imageId),
+    company.parseBusinessId(req.params.userId),
+  )),
+);
+router.patch(
+  "/company/spatial-images/:imageId/drawings/:userId/review",
+  handle((req) => drawing.reviewManagedDrawing(
+    getAuthenticatedUserId(req),
+    company.parseBusinessId(req.params.imageId),
+    company.parseBusinessId(req.params.userId),
+    req.body,
+  )),
+);
+router.post(
+  "/company/spatial-images/:imageId/drawings/:userId/analyze",
+  handle((req) => drawing.analyzeManagedDrawing(
+    getAuthenticatedUserId(req),
+    company.parseBusinessId(req.params.imageId),
+    company.parseBusinessId(req.params.userId),
+    req.body,
+  ), 201),
+);
+router.post(
+  "/company/spatial-images/:imageId/drawings/:userId/apply-repair",
+  handle((req) => drawing.applyManagedDrawingRepair(
+    getAuthenticatedUserId(req),
+    company.parseBusinessId(req.params.imageId),
+    company.parseBusinessId(req.params.userId),
+    req.body,
+  )),
+);
 router.post(
   "/company/spatial-images/:imageId/drawing/analyze",
   handle((req) => drawing.analyzeCadastralDraft(

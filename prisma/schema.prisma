@@ -146,6 +146,12 @@ enum SpatialImageStatus {
   deleting
 }
 
+enum DrawingReviewStatus {
+  pending
+  approved
+  rejected
+}
+
 model SpatialImage {
   id          String             @id @default(uuid()) @db.Uuid
   companyId   String             @map("company_id") @db.Uuid
@@ -167,15 +173,25 @@ model SpatialImage {
 }
 
 model CadastralDrawing {
-  imageId   String       @map("image_id") @db.Uuid
-  userId    String       @map("user_id") @db.Uuid
-  features  Json
-  revision  Int          @default(1)
-  image     SpatialImage @relation(fields: [imageId], references: [id], onDelete: Cascade)
-  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  imageId         String              @map("image_id") @db.Uuid
+  userId          String              @map("user_id") @db.Uuid
+  features        Json
+  revision        Int                 @default(1)
+  reviewStatus    DrawingReviewStatus @default(pending) @map("review_status")
+  reviewedAt      DateTime?           @map("reviewed_at") @db.Timestamptz(6)
+  reviewedById    String?             @map("reviewed_by_id") @db.Uuid
+  analysisId      String?             @map("analysis_id") @db.Uuid
+  analysisRevision Int?               @map("analysis_revision")
+  analyzedAt      DateTime?           @map("analyzed_at") @db.Timestamptz(6)
+  repairAppliedAt DateTime?           @map("repair_applied_at") @db.Timestamptz(6)
+  updatedAt       DateTime             @updatedAt @default(now()) @map("updated_at") @db.Timestamptz(6)
+  image           SpatialImage        @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([imageId, userId])
   @@index([userId])
+  @@index([imageId, reviewStatus])
+  @@index([analysisId])
   @@map("cadastral_drawings")
 }
 
