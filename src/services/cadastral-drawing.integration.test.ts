@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
@@ -65,6 +66,33 @@ integration("cadastral drawings are personal, image-scoped, company-gated and re
   assert.equal((await request(outsider)).status, 404);
   assert.equal((await request(memberId, undefined, processing.id)).status, 404);
   assert.deepEqual((await (await request(memberId)).json()).data, { revision: 0, features: [] });
+
+  const checkDraft = (userId: string, draft: object[]) => fetch(`${base}/${image.id}/drawing/analyze`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${createAccessToken({ id: userId, roles: ["user"] })}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ revision: 0, ...layerSettings, features: draft }),
+  });
+  const lot = { id: "draft", kind: "parcel", layerId: "survey",
+    vertices: [[51,35],[51.001,35],[51.001,35.001],[51,35.001]] };
+  assert.equal((await checkDraft(outsider, [lot])).status, 404);
+  assert.equal((await checkDraft(memberId, [])).status, 409);
+  const clean = (await (await checkDraft(ownerId, [lot])).json()).data;
+  assert.equal(clean.summary.issuesFound, 0);
+  assert.equal(clean.jobId, null);
+  const draftResult = (await (await checkDraft(memberId, [{ ...lot, vertices: [...lot.vertices].reverse() }])).json()).data;
+  assert.equal(draftResult.summary.autoRepairableIssues, 1);
+  const store = await import("./analysis-store.service");
+  const draftJob = await store.getAnalysis(draftResult.jobId);
+  assert.ok(draftJob);
+  t.after(async () => {
+    await fs.rm(draftJob.jobData.filePath, { force: true });
+    await store.deleteAnalysis(draftJob.id);
+  });
+  assert.equal(draftJob.ownerId, memberId);
+  assert.equal((await (await request(memberId)).json()).data.revision, 0);
 
   const requests = await Promise.all([
     request(memberId, { revision: 0, features, ...layerSettings }),

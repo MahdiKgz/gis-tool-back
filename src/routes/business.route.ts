@@ -95,6 +95,12 @@ router.get(
     getAuthenticatedUserId(req), company.parseBusinessId(req.params.imageId),
   )),
 );
+router.post(
+  "/company/spatial-images/:imageId/drawing/analyze",
+  handle((req) => drawing.analyzeCadastralDraft(
+    getAuthenticatedUserId(req), company.parseBusinessId(req.params.imageId), req.body,
+  )),
+);
 router.put(
   "/company/spatial-images/:imageId/drawing",
   handle((req) => drawing.saveCadastralDrawing(

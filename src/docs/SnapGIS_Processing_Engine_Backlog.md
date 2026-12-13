@@ -20,6 +20,7 @@
 
 -   [x] Company spatial imagery with direct MinIO upload and tiled map previews
 -   [x] Image-based cadastral drawing for company accounts
+-   [x] Personal cadastral draft checks, layer-aware issue groups and optional private repair jobs before saving. See the drawing/analyze operation in business-openapi.ts.
 -   [x] Cadastral drawing layers with revisioned membership, color, pixel width and line type. Existing drawings use layer 0. See the drawing PUT schema in business-openapi.ts.
 -   [x] Cadastral drawing exports to DXF and layered Shapefile ZIP
 

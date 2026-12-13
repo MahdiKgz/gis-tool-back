@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import kinks from "@turf/kinks";
 import { polygon } from "@turf/helpers";
 import { AppError } from "../middlewares/errorHandler";
+import { inspectDrawing, storeDrawingAnalysis } from "./cadastral-analysis.service";
 import { parseLayerId, parseLayers, readDrawingData } from "./cadastral-layers";
 import { lockCompany } from "./company.service";
 import { database } from "./database.service";
@@ -71,6 +72,19 @@ export const getCadastralDrawing = async (userId: string, imageId: string) => {
     select: { revision: true, features: true },
   });
   return drawing ? { ...drawing, ...readDrawingData(drawing.features) } : { revision: 0, features: [] };
+};
+
+// Inspect the editor snapshot without changing the saved revision or a manager's review.
+export const analyzeCadastralDraft = async (userId: string, imageId: string, body: unknown) => {
+  const company = await activeCompany(database, userId);
+  await requireReadyImage(database, imageId, company.id);
+  const { features } = parseDrawing(body);
+  const { collection, report } = inspectDrawing(features);
+  const { summary, issueGroups } = report;
+  const job = summary.autoRepairableIssues
+    ? await storeDrawingAnalysis(userId, "ترسیم کاداستری.geojson", collection, report)
+    : null;
+  return { jobId: job?.id ?? null, summary, issueGroups };
 };
 
 export const saveCadastralDrawing = async (userId: string, imageId: string, body: unknown) => {

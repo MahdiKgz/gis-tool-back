@@ -42,6 +42,14 @@ export const businessPaths = {
   "/business/company/spatial-images": {
     get: operation("List the active company's shared spatial images and quota"),
   },
+  "/business/company/spatial-images/{imageId}/drawing/analyze": {
+    post: {
+      ...operation("Check your current drawing without saving it or changing its review"),
+      parameters: [id("imageId")],
+      requestBody: { $ref: "#/paths/~1business~1company~1spatial-images~1{imageId}~1drawing/put/requestBody" },
+      description: "Returns summary, issueGroups and a private jobId only for repairable drafts. POST /heal/{jobId}, then GET /heal/{jobId}/output. Save approved edits using the drawing PUT.",
+    },
+  },
   "/business/company/spatial-images/{imageId}/drawing": {
     get: {
       ...operation("Read your cadastral drawing for a ready company image"),
