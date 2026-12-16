@@ -207,7 +207,7 @@
 
 -   [x] Shared Boundary Validation
 -   [x] Neighbor Consistency Validation. See [Neighbor consistency validation](Neighbor_Consistency_Validation.md).
--   [ ] Boundary Coincidence Validation
+-   [x] Boundary Coincidence Validation for uploaded files. See [file inspection](Neighbor_Consistency_Validation.md#boundary-coincidence-in-uploaded-files).
 -   [ ] Polygon Adjacency Validation
 -   [ ] Connectivity Validation
 

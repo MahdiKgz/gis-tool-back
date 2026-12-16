@@ -600,12 +600,16 @@ export const openApiDocument = {
             in: "query",
             schema: { type: "string", maxLength: 128 },
           },
+          { name: "source", in: "query", schema: { type: "string", enum: ["input", "output"], default: "input" } },
+          { name: "disposition", in: "query", schema: { type: "string", enum: ["AutoRepairAvailable", "ManualReview"] } },
+          { name: "feature", in: "query", description: "One-based feature number or part of a primary or related ID", schema: { type: "string", maxLength: 128 } },
         ],
         responses: {
           "200": {
             description:
-              "data: {items, page, limit, total}. Each item includes its original issueIndex and full details; filtering occurs before pagination.",
+              "data: {items, page, limit, total}. Each item includes a source-relative issueIndex and details. A linked output finding also includes its original reviewIssueIndex.",
           },
+          "409": { description: "Output validation is unavailable or has been superseded by edits" },
           "404": { $ref: "#/components/responses/NotFound" },
           ...errorResponses,
         },

@@ -3,6 +3,8 @@ import { FeatureCollectionLike } from "../shared/geojson";
 
 export interface NeighborConsistencyOptions {
   coincidenceToleranceMeters?: number;
+  /** Require opposite polygon interiors and inspect corners and hole boundaries. */
+  checkSharedEdges?: boolean;
 }
 
 export interface NeighborConsistencyFinding {

@@ -1,3 +1,4 @@
+import { calculateRingOrientation } from "../ring-orientation/orientation";
 import RBush from "rbush";
 import { cadLayer } from "../shared/cad-layer";
 import { Position } from "../shared/coordinates";
@@ -26,6 +27,8 @@ interface BoundaryComponent {
   geometryType: "Polygon" | "MultiPolygon";
   geometryCollectionPath: number[];
   polygonPath: number[];
+  ringIndex: number;
+  interiorSide: number;
   ring: Position[];
 }
 
@@ -76,18 +79,26 @@ const interpolateTargetPosition = (
 
 const collectBoundaries = (
   geojson: FeatureCollectionLike,
+  checkSharedEdges: boolean,
 ): BoundaryComponent[] => {
   const boundaries: BoundaryComponent[] = [];
   geojson.features?.forEach((feature, featureIndex) => {
     visitPolygonComponents(feature.geometry, (component) => {
-      boundaries.push({
-        componentIndex: boundaries.length,
-        featureIndex,
-        featureId: getFeatureId(feature),
-        geometryType: component.geometryType,
-        geometryCollectionPath: [...component.geometryCollectionPath],
-        polygonPath: [...component.polygonPath],
-        ring: component.coordinates[0]!,
+      component.coordinates.forEach((ring, ringIndex) => {
+        if (!checkSharedEdges && ringIndex > 0) return;
+        const orientation = checkSharedEdges ? calculateRingOrientation(ring) : null;
+        if (orientation === "indeterminate") return;
+        boundaries.push({
+          componentIndex: boundaries.length,
+          featureIndex,
+          featureId: getFeatureId(feature),
+          geometryType: component.geometryType,
+          geometryCollectionPath: [...component.geometryCollectionPath],
+          polygonPath: [...component.polygonPath],
+          ringIndex,
+          interiorSide: (orientation === "clockwise" ? -1 : 1) * (ringIndex === 0 ? 1 : -1),
+          ring,
+        });
       });
     });
   });
@@ -163,6 +174,25 @@ const directionsAreCoincident = (
   return sine <= angularTolerance;
 };
 
+// A corner on a segment is a T-junction only if a real edge is shared.
+// Opposite interior half-planes exclude contact from the same side (overlap).
+const sharesEdge = (
+  source: BoundaryComponent,
+  start: Position,
+  end: Position,
+  target: BoundaryComponent,
+  segment: IndexedBoundarySegment,
+  tolerance: number,
+): boolean => {
+  if (!directionsAreCoincident(start, end, segment.start, segment.end, start[1]!, tolerance)) {
+    return false;
+  }
+  const dot =
+    (end[0]! - start[0]!) * (segment.end[0]! - segment.start[0]!) +
+    (end[1]! - start[1]!) * (segment.end[1]! - segment.start[1]!);
+  return Math.sign(dot) * source.interiorSide === -target.interiorSide;
+};
+
 const targetKey = (candidate: TargetCandidate): string =>
   `${candidate.segment.featureIndex}|${candidate.segment.componentIndex}|${candidate.segment.segmentIndex}`;
 
@@ -171,7 +201,9 @@ export const detectNeighborInconsistencies = (
   options: NeighborConsistencyOptions = {},
 ): NeighborConsistencyDetectionResult => {
   const toleranceMeters = normalizeTolerance(options);
-  const boundaries = collectBoundaries(geojson);
+  const checkSharedEdges = options.checkSharedEdges === true;
+  const boundaries = collectBoundaries(geojson, checkSharedEdges);
+  const reportedInsertions = new Set<string>();
   const segments = indexSegments(boundaries);
   const index = new RBush<IndexedBoundarySegment>();
   index.load(segments);
@@ -189,7 +221,7 @@ export const detectNeighborInconsistencies = (
       const vertex = open[vertexIndex]!;
       const next = open[(vertexIndex + 1) % open.length]!;
       if (
-        !isStraightPassThroughVertex(
+        !checkSharedEdges && !isStraightPassThroughVertex(
           previous,
           vertex,
           next,
@@ -222,19 +254,6 @@ export const detectNeighborInconsistencies = (
           segment.end,
         );
         if (closest.distanceMeters > toleranceMeters) continue;
-        if (
-          !directionsAreCoincident(
-            previous,
-            next,
-            segment.start,
-            segment.end,
-            vertex[1]!,
-            toleranceMeters,
-          )
-        ) {
-          continue;
-        }
-
         const segmentLength = distanceMetersBetweenPositions(
           segment.start,
           segment.end,
@@ -247,6 +266,13 @@ export const detectNeighborInconsistencies = (
         ) {
           continue;
         }
+        const boundary = boundaries[segment.componentIndex]!;
+        const coincident = checkSharedEdges
+          ? sharesEdge(source, previous, vertex, boundary, segment, toleranceMeters) ||
+            sharesEdge(source, vertex, next, boundary, segment, toleranceMeters)
+          : directionsAreCoincident(previous, next, segment.start, segment.end, vertex[1]!, toleranceMeters);
+        if (!coincident) continue;
+
         const candidate: TargetCandidate = {
           segment,
           position: interpolateTargetPosition(
@@ -271,6 +297,12 @@ export const detectNeighborInconsistencies = (
       const target = ranked[0];
       if (!target) continue;
       const targetBoundary = boundaries[target.segment.componentIndex]!;
+      if (checkSharedEdges && ranked.length === 1) {
+        // Both smaller parcels at a T can request the very same insertion.
+        const key = JSON.stringify([targetKey(target), ...target.position.slice(0, 2)]);
+        if (reportedInsertions.has(key)) continue;
+        reportedInsertions.add(key);
+      }
       findings.push({
         code: "NEIGHBOR_VERTEX_MISMATCH",
         featureIndex: source.featureIndex,
@@ -285,10 +317,10 @@ export const detectNeighborInconsistencies = (
         ],
         polygonPath: [...source.polygonPath],
         relatedPolygonPath: [...targetBoundary.polygonPath],
-        coordinatePath: [...source.polygonPath, 0, vertexIndex],
+        coordinatePath: [...source.polygonPath, source.ringIndex, vertexIndex],
         relatedCoordinatePath: [
           ...targetBoundary.polygonPath,
-          0,
+          targetBoundary.ringIndex,
           target.segment.segmentIndex,
         ],
         vertexPosition: [...vertex],
@@ -298,13 +330,17 @@ export const detectNeighborInconsistencies = (
         targetSegmentFraction: target.fraction,
         offsetMeters: target.distanceMeters,
         candidateTargetCount: ranked.length,
-        repairable: ranked.length === 1,
+        repairable: ranked.length === 1 && (!checkSharedEdges || (
+          target.distanceMeters <= 1e-6 &&
+          source.geometryCollectionPath.length === 0 &&
+          targetBoundary.geometryCollectionPath.length === 0
+        )),
       });
     }
   }
 
   return {
-    polygonComponentsScanned: boundaries.length,
+    polygonComponentsScanned: boundaries.filter((b) => b.ringIndex === 0).length,
     verticesScanned,
     candidateSegmentsChecked,
     findings,

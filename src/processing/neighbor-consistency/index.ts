@@ -24,7 +24,7 @@ export const processNeighborConsistency = <T extends FeatureCollectionLike>(
     options.coincidenceToleranceMeters ??
     DEFAULT_NEIGHBOR_COINCIDENCE_TOLERANCE_METERS;
   const detection = detectNeighborInconsistencies(geojson, options);
-  const repair = autoRepair
+  const repair = autoRepair || options.checkSharedEdges
     ? repairNeighborInconsistencies(geojson, detection.findings)
     : {
         geojson,
@@ -32,11 +32,11 @@ export const processNeighborConsistency = <T extends FeatureCollectionLike>(
         failedReasons: new Map(),
       };
   return {
-    geojson: repair.geojson,
+    geojson: autoRepair ? repair.geojson : geojson,
     report: buildNeighborConsistencyReport(
       detection,
       tolerance,
-      repair.repairedKeys,
+      autoRepair ? repair.repairedKeys : undefined,
       repair.failedReasons,
     ),
   };

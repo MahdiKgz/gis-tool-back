@@ -492,11 +492,20 @@ export const updateManualReview = async (
 const getReviewGroup = async (req: Request) => {
   const analysis = await getStoredAnalysis(req.params.jobId, getAuthenticatedUserId(req));
   const group = analysis.report.issueGroups.find((item) => item.groupId === req.params.groupId);
-  const issueIndex = group ? analysis.report.issues.findIndex((issue) =>
+  const requested = req.query?.issueIndex;
+  if (requested !== undefined && (typeof requested !== "string" ||
+      !/^\d+$/.test(requested) || !Number.isSafeInteger(Number(requested)))) {
+    throw new AppError(400, "Invalid issue index", "INVALID_ISSUE_INDEX");
+  }
+  const issueIndex = group ? analysis.report.issues.findIndex((issue, index) =>
+    (requested === undefined || index === Number(requested)) &&
     issue.check === group.check && issue.code === group.code &&
     (issue.disposition === "ManualReview" || issue.code === "POLYGON_OVERLAP")) : -1;
-  if (!group || issueIndex < 0) throw new AppError(404, "Manual review group not found", "REVIEW_GROUP_NOT_FOUND");
-  const affected = new Set(group.affectedFeatureIndexes);
+  const issue = analysis.report.issues[issueIndex];
+  if (!group || !issue) throw new AppError(404, "Manual review group not found", "REVIEW_GROUP_NOT_FOUND");
+  const affected = new Set(requested === undefined
+    ? group.affectedFeatureIndexes
+    : [issue.featureIndex, issue.relatedFeatureIndex]);
   const parcels = analysis.report.affectedFeatureCollection.features.filter((feature) =>
     affected.has(feature.snapgisFeatureIndex) && isParcelType(feature.geometry?.type));
   return { analysis, issueIndex, parcels };
@@ -635,6 +644,12 @@ export const downloadHealedOutput = async (
 export const getAnalysisIssues = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const analysis = await getStoredAnalysis(req.params.jobId, getAuthenticatedUserId(req));
-    res.json({ success: true, data: issuePage(analysis.report, req.query) });
+    const { source } = req.query;
+    if (source !== undefined && source !== "input" && source !== "output")
+      throw new AppError(400, "Invalid issue source", "INVALID_ISSUE_SOURCE");
+    const report = source === "output" ? analysis.healResult?.validation : analysis.report;
+    if (!report || (source === "output" && analysis.healStatus !== "completed"))
+      throw new AppError(409, "Output validation unavailable", "VALIDATION_UNAVAILABLE");
+    res.json({ success: true, data: issuePage(report, req.query) });
   } catch (error) { next(error); }
 };

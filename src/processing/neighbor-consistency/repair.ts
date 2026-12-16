@@ -28,7 +28,7 @@ export interface NeighborConsistencyRepairResult<T = FeatureCollectionLike> {
 export const neighborConsistencyFindingKey = (
   finding: NeighborConsistencyFinding,
 ): string =>
-  `${finding.featureIndex}|${finding.coordinatePath.join(".")}|${finding.relatedFeatureIndex}|${finding.relatedGeometryCollectionPath.join(".")}|${finding.relatedCoordinatePath.join(".")}`;
+  `${finding.featureIndex}|${finding.geometryCollectionPath.join(".")}|${finding.coordinatePath.join(".")}|${finding.relatedFeatureIndex}|${finding.relatedGeometryCollectionPath.join(".")}|${finding.relatedCoordinatePath.join(".")}`;
 
 const pathKey = (path: number[]): string => path.join(".");
 

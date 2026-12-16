@@ -17,11 +17,11 @@ function restorePlane(geometry: PolygonGeometry, ordinates: number[]) {
     : { ...geometry, coordinates: geometry.coordinates.map(add) };
 }
 
-export function subtractSharedPolygonAreas<T extends GeoJsonFeatureLike>(features: T[]) {
+export function subtractSharedPolygonAreas<T extends GeoJsonFeatureLike>(features: T[], reviewOnly = false) {
   const { findings } = detectPolygonOverlaps({ type: "FeatureCollection", features });
   const neighbors = new Map<number, Set<number>>();
   for (const finding of findings) {
-    if (!finding.repairable) continue;
+    if (reviewOnly || !finding.repairable) continue;
     const first = neighbors.get(finding.featureIndex) ?? new Set<number>();
     const second = neighbors.get(finding.relatedFeatureIndex) ?? new Set<number>();
     first.add(finding.relatedFeatureIndex);

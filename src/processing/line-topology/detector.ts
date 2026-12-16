@@ -29,6 +29,7 @@ export const DEFAULT_MAX_INFERRED_LINE_ERROR_M = 100;
 export const DEFAULT_MAX_INFERRED_LINE_ERROR_RATIO = 0.25;
 
 interface NormalizedLineTopologyOptions {
+  strictRepair: boolean;
   toleranceMeters: number;
   maxInferredDistanceMeters: number;
   maxInferredDistanceToLineLengthRatio: number;
@@ -90,6 +91,7 @@ const normalizeOptions = (
   options: LineTopologyOptions,
 ): NormalizedLineTopologyOptions => {
   const normalized = {
+    strictRepair: options.strictRepair === true,
     toleranceMeters: options.toleranceMeters,
     maxInferredDistanceMeters:
       options.maxInferredDistanceMeters ?? DEFAULT_MAX_INFERRED_LINE_ERROR_M,
@@ -320,6 +322,7 @@ const closestOvershoot = (
       ) {
         lineIntersectionDistances.push(overrunDistanceMeters);
       }
+      if (options.strictRepair && overrunDistanceMeters <= CONTACT_EPSILON_METERS) return null;
       const allowedDistance =
         targetPart.kind === "Line"
           ? options.toleranceMeters
@@ -352,7 +355,7 @@ const closestOvershoot = (
       first.sourceSegmentIndex - second.sourceSegmentIndex,
   );
   const best = candidates[0];
-  if (!best || best.detectionMode === "Tolerance") return best ?? null;
+  if (!best || (!options.strictRepair && best.detectionMode === "Tolerance")) return best ?? null;
   return {
     ...best,
     unambiguousTarget: candidates.every(
@@ -379,6 +382,20 @@ const pointBounds = (position: Position): SpatialBounds => ({
   maxY: position[1]!,
 });
 
+// Limit snapping to a 45-degree cone in front of the terminal segment.
+// A side-by-side parallel line should not silently pull an endpoint off course.
+const forwardTarget = (part: LinePart, endpoint: EndpointCandidate, target: Position) => {
+  const end = endpoint.endpointPosition;
+  const adjacent = part.coordinates[endpoint.endpoint === "start" ? 1 : part.coordinates.length - 2]!;
+  const scale = Math.cos((end[1]! * Math.PI) / 180);
+  const dx = (end[0]! - adjacent[0]!) * scale;
+  const dy = end[1]! - adjacent[1]!;
+  const tx = (target[0]! - end[0]!) * scale;
+  const ty = target[1]! - end[1]!;
+  const lengths = Math.hypot(dx, dy) * Math.hypot(tx, ty);
+  return lengths > 0 && dx * tx + dy * ty >= Math.SQRT1_2 * lengths;
+};
+
 const closestToleranceUndershoot = (
   part: LinePart,
   endpoint: EndpointCandidate,
@@ -388,6 +405,7 @@ const closestToleranceUndershoot = (
 ): { candidate: UndershootCandidate | null; connected: boolean } => {
   let candidate: UndershootCandidate | null = null;
   let connected = false;
+  let ambiguous = false;
   for (const target of spatialIndex.search(
     expandBoundsByMeters(
       pointBounds(endpoint.endpointPosition),
@@ -405,12 +423,14 @@ const closestToleranceUndershoot = (
       connected = true;
       continue;
     }
-    if (
-      proximity.distanceMeters > options.toleranceMeters ||
-      (candidate && candidate.distanceMeters <= proximity.distanceMeters)
-    ) {
-      continue;
+    if (proximity.distanceMeters > options.toleranceMeters) continue;
+    if (options.strictRepair) {
+      if (!forwardTarget(part, endpoint, proximity.position)) continue;
+      if (candidate && distanceMetersBetweenPositions(
+        proximity.position, candidate.targetPosition,
+      ) > CONTACT_EPSILON_METERS) ambiguous = true;
     }
+    if (candidate && candidate.distanceMeters <= proximity.distanceMeters) continue;
     candidate = {
       target,
       targetPosition: proximity.position,
@@ -420,6 +440,7 @@ const closestToleranceUndershoot = (
       unambiguousTarget: true,
     };
   }
+  if (candidate && ambiguous) candidate.unambiguousTarget = false;
   return { candidate, connected };
 };
 
@@ -665,11 +686,19 @@ export const detectLineTopology = (
       );
       if (overshoot) {
         const relatedPart = targetParts[overshoot.target.targetPartIndex]!;
-        const repairable =
-          overshoot.overrunDistanceMeters <= normalized.toleranceMeters ||
-          (overshoot.detectionMode === "DirectionalBoundaryPattern" &&
-            relatedPart.kind === "PolygonBoundary" &&
-            overshoot.unambiguousTarget);
+        // An endpoint between two close boundaries may be a short extension
+        // or a short overrun. Do not resolve that choice by search order.
+        const forward = normalized.strictRepair
+          ? closestToleranceUndershoot(part, endpoint, normalized, targetParts, spatialIndex)
+          : undefined;
+        if (forward?.connected) continue;
+        const repairable = normalized.strictRepair
+          ? !forward?.candidate && overshoot.unambiguousTarget &&
+            overshoot.overrunDistanceMeters <= normalized.toleranceMeters
+          : overshoot.overrunDistanceMeters <= normalized.toleranceMeters ||
+            (overshoot.detectionMode === "DirectionalBoundaryPattern" &&
+              relatedPart.kind === "PolygonBoundary" &&
+              overshoot.unambiguousTarget);
         const base = baseFinding(
           part,
           relatedPart,
@@ -712,10 +741,12 @@ export const detectLineTopology = (
         seenEndpointConnections.add(connectionKey);
       }
       const repairable =
-        (undershoot.distanceMeters <= normalized.toleranceMeters ||
-          (undershoot.detectionMode === "DirectionalBoundaryPattern" &&
-            relatedPart.kind === "PolygonBoundary" &&
-            undershoot.unambiguousTarget)) &&
+        (normalized.strictRepair
+          ? undershoot.unambiguousTarget && undershoot.distanceMeters <= normalized.toleranceMeters
+          : undershoot.distanceMeters <= normalized.toleranceMeters ||
+            (undershoot.detectionMode === "DirectionalBoundaryPattern" &&
+              relatedPart.kind === "PolygonBoundary" &&
+              undershoot.unambiguousTarget)) &&
         undershootIsRepairable(part, endpoint, undershoot.targetPosition);
       const base = baseFinding(
         part,

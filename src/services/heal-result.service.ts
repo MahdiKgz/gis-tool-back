@@ -8,6 +8,7 @@ const REPAIR_COUNT_KEYS = [
   "duplicateVerticesRemoved",
   "invalidRingsRepaired",
   "ringsAutoClosed",
+  "ringsOrientationNormalized",
   "holesRemoved",
   "spikesRemoved",
   "selfIntersectionsRepaired",
@@ -48,6 +49,9 @@ export const buildPublicHealResult = (
       : null;
 
   return {
+    ...(result.validation && {
+      validation: { summary: result.validation.summary, codes: result.validation.codes },
+    }),
     repairsApplied: countAppliedRepairs(result),
     repairs,
     originalSizeInBytes: numericResultValue(result, "originalSizeInBytes"),

@@ -46,11 +46,14 @@ import { readGisFile } from "./gis-file.service";
 import { cadImportReport, type CadImportReport } from "./cad-import-report";
 
 export interface DryRunOptions {
+  fileTopology?: boolean;
   toleranceMillimeters: number;
   maxCoordinateDecimalPlaces?: number;
 }
 
 export interface DryRunIssue {
+  /** Present only when an output finding maps to an original manual review. */
+  reviewIssueIndex?: number;
   check: string;
   code: string;
   featureIndex: number;
@@ -113,6 +116,7 @@ export interface DryRunReport {
     >;
   };
   appliedOptions: {
+    fileTopology?: boolean;
     toleranceMillimeters: number;
     tinyAreaThresholdM2: number;
     sliverAreaThresholdM2: number;
@@ -293,7 +297,11 @@ export const analyzeGeoJson = (
     DEFAULT_MAX_COORDINATE_DECIMAL_PLACES;
   const toleranceMeters = options.toleranceMillimeters / 1000;
   const tinyAreaThresholdM2 = computeSliverAreaThresholdM2(toleranceMeters);
-  const gapToleranceMeters = computeGapToleranceMeters(toleranceMeters);
+  const fileTopology = options.fileTopology === true;
+  const gapToleranceMeters = fileTopology ? toleranceMeters : computeGapToleranceMeters(toleranceMeters);
+  const minimumGapWidthMeters = fileTopology
+    ? DEFAULT_NEIGHBOR_COINCIDENCE_TOLERANCE_METERS
+    : toleranceMeters;
   const geojson = input as FeatureCollectionLike;
   const checks: Record<string, ValidationReport> = {};
 
@@ -302,6 +310,7 @@ export const analyzeGeoJson = (
 
   if (!geometryTypeReport.rootValid) {
     return buildReport(geojson, checks, {
+      ...(fileTopology && { fileTopology }),
       toleranceMillimeters: options.toleranceMillimeters,
       tinyAreaThresholdM2,
       sliverAreaThresholdM2: tinyAreaThresholdM2,
@@ -313,7 +322,7 @@ export const analyzeGeoJson = (
       sliverMinAbsorptionTargetAreaRatio:
         DEFAULT_MIN_ABSORPTION_TARGET_AREA_RATIO,
       gapToleranceMeters,
-      minimumGapWidthMeters: toleranceMeters,
+      minimumGapWidthMeters,
       maxInferredGapWidthMeters: DEFAULT_MAX_INFERRED_GAP_WIDTH_M,
       maxGapWidthToSharedBoundaryRatio:
         DEFAULT_MAX_GAP_WIDTH_TO_SHARED_BOUNDARY_RATIO,
@@ -368,7 +377,7 @@ export const analyzeGeoJson = (
   checks.duplicateVertices = duplicateVertexReport;
   const lineTopologyReports = processLineTopology(
     topologyInput,
-    { toleranceMeters },
+    { toleranceMeters, strictRepair: fileTopology },
     false,
   ).reports;
   checks.undershoots = lineTopologyReports.undershoots;
@@ -414,16 +423,26 @@ export const analyzeGeoJson = (
     ...(zeroAreaPolygonReport.unresolvedFeatureIndexes ?? []),
   ]);
   const polygonRelationshipInput = createQuarantinedView(geojson, gapUnsafe);
-  checks.overlaps = processPolygonOverlaps(polygonRelationshipInput).report;
+  const overlaps = processPolygonOverlaps(polygonRelationshipInput).report;
+  if (fileTopology) {
+    // Geometry alone cannot determine who owns the shared area.
+    for (const issue of overlaps.issues) {
+      issue.repairable = false;
+      issue.recommendedAction = "ManualReview";
+    }
+  }
+  checks.overlaps = overlaps;
   checks.gaps = processGaps(
     polygonRelationshipInput,
-    { gapToleranceMeters, minimumGapWidthMeters: toleranceMeters },
+    { gapToleranceMeters, minimumGapWidthMeters, strictRepair: fileTopology },
   ).report;
   checks.neighborConsistency = processNeighborConsistency(
     polygonRelationshipInput,
+    { checkSharedEdges: fileTopology },
   ).report;
 
   return buildReport(geojson, checks, {
+    ...(fileTopology && { fileTopology }),
     toleranceMillimeters: options.toleranceMillimeters,
     tinyAreaThresholdM2,
     sliverAreaThresholdM2: tinyAreaThresholdM2,
@@ -435,7 +454,7 @@ export const analyzeGeoJson = (
     sliverMinAbsorptionTargetAreaRatio:
       DEFAULT_MIN_ABSORPTION_TARGET_AREA_RATIO,
     gapToleranceMeters,
-    minimumGapWidthMeters: toleranceMeters,
+    minimumGapWidthMeters,
     maxInferredGapWidthMeters: DEFAULT_MAX_INFERRED_GAP_WIDTH_M,
     maxGapWidthToSharedBoundaryRatio:
       DEFAULT_MAX_GAP_WIDTH_TO_SHARED_BOUNDARY_RATIO,

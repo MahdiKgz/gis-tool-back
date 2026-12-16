@@ -229,6 +229,12 @@ test("a manual review group includes the related parcel and commits edits atomic
     data.map((item: { featureIndex: number }) => item.featureIndex),
     [0, 1],
   );
+  const selectedIssue = report.issues.findIndex(({ code }) => code === "POLYGON_OVERLAP");
+  const selected = await fetch(url + "?issueIndex=" + selectedIssue);
+  assert.equal(selected.status, 200);
+  assert.deepEqual((await selected.json()).data.map((item: { featureIndex: number }) => item.featureIndex), [0, 1]);
+  assert.equal((await fetch(url + "?issueIndex=invalid")).status, 400);
+  assert.equal((await fetch(url + "?issueIndex=9999")).status, 404);
   const [left, right] = data;
   const edited = square(51.384, 35.684);
   const patch = (edits: unknown[]) =>

@@ -93,7 +93,7 @@ export const createUploadHandler = (
         tolerance,
       };
       const geojson = await readGisFile(filePath, req.file.originalname, sourceCrs ? { sourceCrs } : undefined);
-      const report = analyzeGeoJson(geojson, { toleranceMillimeters: tolerance });
+      const report = analyzeGeoJson(geojson, { toleranceMillimeters: tolerance, fileTopology: true });
       if (objectStorageEnabled()) {
         jobData.originalObject = await putStoredFile(objectKey(userId, id, 'original', req.file.originalname), filePath, req.file.mimetype);
         storedObjects.push(jobData.originalObject);

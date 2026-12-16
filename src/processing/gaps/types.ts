@@ -2,6 +2,7 @@ import { Position } from "../shared/coordinates";
 import { FeatureCollectionLike } from "../shared/geojson";
 
 export interface GapOptions {
+  strictRepair?: boolean;
   gapToleranceMeters: number;
   minimumGapWidthMeters?: number;
   maxInferredGapWidthMeters?: number;

@@ -2,6 +2,7 @@ import { Position } from "../shared/coordinates";
 import { FeatureCollectionLike } from "../shared/geojson";
 
 export interface LineTopologyOptions {
+  strictRepair?: boolean;
   toleranceMeters: number;
   maxInferredDistanceMeters?: number;
   maxInferredDistanceToLineLengthRatio?: number;

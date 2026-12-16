@@ -26,6 +26,7 @@ export interface StoredHealResult extends Record<string, unknown> {
   outputFileName?: string;
   outputFilePath?: string;
   manualParcelOutputIndexes?: Record<number, number>;
+  validation?: Pick<DryRunReport, "summary" | "issues"> & { codes: string[] };
 }
 
 export interface StoredAnalysis {
@@ -390,9 +391,13 @@ export const saveConfirmedParcelEdits = (
     id,
     (current) => {
       assertCurrent(current);
+      const healResult = current.healResult && { ...current.healResult };
+      // A later manual edit supersedes the worker's output snapshot.
+      if (healResult) delete healResult.validation;
       return {
         ...current,
         parcelEdits: { ...current.parcelEdits, ...edits },
+        healResult,
         reviewDecisions: {
           ...current.reviewDecisions,
           [issueIndex]: { action: "manual-edit", updatedAt: new Date().toISOString() },

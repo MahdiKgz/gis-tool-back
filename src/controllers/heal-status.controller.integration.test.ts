@@ -551,4 +551,11 @@ test("issue details are owner-scoped, paginated and validate query input", async
   assert.equal((await call("another-user", {})).error.statusCode, 404);
   assert.equal((await call(null, {})).error.statusCode, 401);
   assert.equal((await call(ownerId, { limit: "101" })).error.statusCode, 400);
+  assert.equal((await call(ownerId, { source: "other" })).error.statusCode, 400);
+  assert.equal((await call(ownerId, { source: "output" })).error.statusCode, 409);
+  await markAnalysisCompleted(analysis.id, {
+    validation: { summary: emptyReport.summary, issues: [], codes: [] },
+  });
+  assert.equal((await call(ownerId, { source: "output" })).body.data.total, 0);
+  assert.equal((await call("another-user", { source: "output" })).error.statusCode, 404);
 });

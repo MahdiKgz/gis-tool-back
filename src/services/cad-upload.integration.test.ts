@@ -44,6 +44,33 @@ const loadProcessor = (): ((job: TestJob) => Promise<{ outputFilePath: string }>
 
 integration("real DWG and DGN uploads pass dry-run, preview and the complete healing processor", async (t) => {
   const processJob = loadProcessor();
+  await t.test("upload, repair a shared boundary and validate the exported geometry", async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "topology-upload-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const name = "file-boundary-coincidence.geojson";
+    const source = path.join(dir, name);
+    await fs.copyFile(path.resolve("src/test-data/geojson", name), source);
+    const handler = createUploadHandler({ createRecord: async () => undefined, deleteRecord: async () => undefined });
+    let jobId = "";
+    await handler({
+      auth: { userId: "6c2d5ee6-9852-4ddd-86db-f62582ef93de", roles: ["user"] },
+      body: { name: "T-junction", tolerance: "25" },
+      file: { filename: path.basename(dir) + ".geojson", originalname: name, path: source, size: (await fs.stat(source)).size },
+    } as Request, {
+      status(code: number) { assert.equal(code, 201); return this; },
+      json(body: {data: {jobId: string}}) { jobId = body.data.jobId; },
+    } as unknown as Response, ((error: unknown) => { if (error) throw error; }) as NextFunction);
+    const analysis = await getAnalysis(jobId);
+    assert.ok(analysis);
+    t.after(() => deleteAnalysis(jobId));
+    assert.equal(analysis.report.summary.autoRepairableIssues, 1);
+    const result = await processJob({ id: jobId, data: analysis.jobData, updateProgress: async () => {} });
+    t.after(() => fs.rm(result.outputFilePath, { force: true }));
+    const output = JSON.parse(await fs.readFile(result.outputFilePath, "utf8"));
+    assert.equal(output.features.length, 3);
+    assert.deepEqual(output.features[0].geometry.coordinates[0][2], [51.001,35.001]);
+    assert.equal((result as import("./analysis-store.service").StoredHealResult).validation?.summary.issuesFound, 0);
+  });
   for (const extension of ["dwg", "dgn"]) {
     await t.test(extension, async (t) => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cad-upload-"));

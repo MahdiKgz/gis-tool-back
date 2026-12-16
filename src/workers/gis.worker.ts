@@ -62,6 +62,8 @@ import {
   markAnalysisProgress,
 } from "../services/analysis-store.service";
 import { GisJobData } from "../types/gis-job";
+import { linkOutputReviews } from "../services/public-report.service";
+import { analyzeGeoJson } from "../services/dry-run.service";
 import { isParcelType, manualReviewGroupIds } from "../services/manual-parcel.service";
 import { countAppliedRepairs } from "../services/heal-result.service";
 import {
@@ -486,6 +488,7 @@ export const gisWorker = new Worker(
     await job.updateProgress(createHealingProgress(10, "parsing"));
     let geojson: any = await readGisFile(filePath, originalName);
     const analysis = await getAnalysis(jobId);
+    const fileTopology = analysis?.report.appliedOptions?.fileTopology === true;
     for (const group of analysis?.report.issueGroups ?? []) {
       if (group.code !== "POLYGON_OVERLAP") continue;
       for (const index of group.affectedFeatureIndexes) {
@@ -790,14 +793,23 @@ export const gisWorker = new Worker(
     const unsafePolygons = new Set(quarantinedFeatureIndexes);
     const confirmedParcels = new Set(Object.keys(analysis?.parcelEdits ?? {}).map(Number));
     const manualParcelIndexes = new Set<number>();
-    const reviewGroups = analysis ? manualReviewGroupIds(analysis) : new Set<string>();
-    for (const group of analysis?.report.issueGroups ?? []) {
-      if (!reviewGroups.has(group.groupId)) continue;
-      for (const index of group.affectedFeatureIndexes) {
-        if (isParcelType(geojson.features[index]?.geometry?.type)) {
-          manualParcelIndexes.add(index);
-          quarantinedFeatureIndexes.add(index);
-        }
+    const reserveParcel = (index: number | null) => {
+      if (index !== null && isParcelType(geojson.features[index]?.geometry?.type)) {
+        manualParcelIndexes.add(index);
+        quarantinedFeatureIndexes.add(index);
+      }
+    };
+    if (analysis && fileTopology) {
+      // A manual finding must not quarantine unrelated parcels in a mixed group.
+      for (const issue of analysis.report.issues) {
+        if (issue.disposition !== "ManualReview") continue;
+        reserveParcel(issue.featureIndex);
+        reserveParcel(issue.relatedFeatureIndex);
+      }
+    } else if (analysis) {
+      const reviewGroups = manualReviewGroupIds(analysis);
+      for (const group of analysis.report.issueGroups) {
+        if (reviewGroups.has(group.groupId)) group.affectedFeatureIndexes.forEach(reserveParcel);
       }
     }
     for (const index of confirmedParcels) {
@@ -935,8 +947,9 @@ export const gisWorker = new Worker(
       const oriented = processRingOrientation(featureCollection(healedPolysList)).geojson;
       const slivers = processSlivers(oriented, { sliverAreaThresholdM2: minSliverAreaM2 }, true);
       const gaps = processGaps(slivers.geojson, {
-        gapToleranceMeters: computeGapToleranceMeters(polyToleranceMeters),
-        minimumGapWidthMeters: polyToleranceMeters,
+        gapToleranceMeters: fileTopology ? polyToleranceMeters : computeGapToleranceMeters(polyToleranceMeters),
+        minimumGapWidthMeters: fileTopology ? analysis.report.appliedOptions.minimumGapWidthMeters : polyToleranceMeters,
+        strictRepair: fileTopology,
       }, true);
       processedPolys = gaps.geojson;
       sliversRemovedCount = slivers.report.sliversRemoved;
@@ -954,7 +967,7 @@ export const gisWorker = new Worker(
       subtractSharedPolygonAreas([
         ...processedPolys.features,
         ...reviewOverlapOffsets.map((offset) => quarantinedFeatures[offset]),
-      ]);
+      ], fileTopology);
     const outputOrientation = processRingOrientation(featureCollection(clippedPolygons));
     const removedQuarantineOffsets = new Set<number>();
     for (const [index, offset] of reviewOverlapOffsets.entries()) {
@@ -972,7 +985,7 @@ export const gisWorker = new Worker(
     // unchanged while preventing hidden T-nodes in subsequent edits/exports.
     const neighborConsistencyResult = processNeighborConsistency(
       processedPolys,
-      {},
+      { checkSharedEdges: fileTopology },
       true,
     );
     processedPolys = neighborConsistencyResult.geojson;
@@ -987,8 +1000,10 @@ export const gisWorker = new Worker(
     // only the line prefix in the emitted line collection.
     const lineTopologyResult = processLineTopologyWithPolygonContext(
       lineFeatures,
-      processedPolys.features,
-      { toleranceMeters: polyToleranceMeters },
+      fileTopology
+        ? [...processedPolys.features, ...reviewOverlapOffsets.map(offset => quarantinedFeatures[offset])]
+        : processedPolys.features,
+      { toleranceMeters: polyToleranceMeters, strictRepair: fileTopology },
     );
     const undershootValidationReport = lineTopologyResult.reports.undershoots;
     const overshootValidationReport = lineTopologyResult.reports.overshoots;
@@ -1032,6 +1047,29 @@ export const gisWorker = new Worker(
     });
     const optimizedGeojson = prepareOutputCoordinates(geojson, 9);
     optimizedGeojson.features = optimizedGeojson.features.concat(keptQuarantine);
+
+    // Validate the actual rounded output (including confirmed parcel overrides).
+    // Only the summary and rule list travel with progress events. Details stay paged.
+    let validation;
+    if (fileTopology) {
+      await cancellationCheckpoint();
+      const features = [...optimizedGeojson.features];
+      for (const [source, edit] of Object.entries(analysis.parcelEdits ?? {})) {
+        const index = manualParcelOutputIndexes[Number(source)];
+        if (index === undefined || !features[index]) throw new Error("Missing reviewed parcel");
+        features[index] = { ...features[index], geometry: edit.geometry };
+      }
+      const { summary, issueGroups, issues } = analyzeGeoJson(
+        { ...optimizedGeojson, features },
+        { toleranceMillimeters: usertolerance, fileTopology },
+      );
+      validation = {
+        summary,
+        codes: issueGroups.map(({ code }) => code),
+        issues: linkOutputReviews(analysis.report.issues, issues, manualParcelOutputIndexes),
+      };
+      await cancellationCheckpoint();
+    }
 
     const remote = isObjectReference(filePath);
     const outputDir = remote ? fs.mkdtempSync(path.join(os.tmpdir(), "snapgis-healing-")) : path.join(__dirname, "../../uploads/cleaned_files");
@@ -1194,6 +1232,7 @@ export const gisWorker = new Worker(
       outputFileName,
       outputFilePath,
       manualParcelOutputIndexes,
+      ...(validation && { validation }),
     };
   },
   { connection: redisConnection as any, concurrency: 2 },

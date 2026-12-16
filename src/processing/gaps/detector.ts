@@ -63,6 +63,7 @@ interface PairCandidate {
 }
 
 interface NormalizedGapOptions {
+  strictRepair: boolean;
   gapToleranceMeters: number;
   minimumGapWidthMeters: number;
   maxInferredGapWidthMeters: number;
@@ -198,6 +199,7 @@ const parallelBoundaryEvidence = (
 
 const normalizeOptions = (options: GapOptions): NormalizedGapOptions => {
   const normalized = {
+    strictRepair: options.strictRepair === true,
     gapToleranceMeters: options.gapToleranceMeters,
     minimumGapWidthMeters: options.minimumGapWidthMeters ?? 0,
     maxInferredGapWidthMeters:
@@ -375,7 +377,7 @@ const findingFromCandidate = (
       candidate.gapWidthToSharedBoundaryRatio,
     repairable:
       hasCompleteExteriorEdgeMatch &&
-      (withinConfiguredTolerance || withinInferredRepairBounds),
+      (withinConfiguredTolerance || (!options.strictRepair && withinInferredRepairBounds)),
   };
 };
 
@@ -497,7 +499,7 @@ export const detectGaps = (
       );
       const withinTolerance =
         proximity.distanceMeters <= normalized.gapToleranceMeters;
-      if (!withinTolerance && !sharedBoundary) continue;
+      if ((!withinTolerance || normalized.strictRepair) && !sharedBoundary) continue;
       const candidateDistance = sharedBoundary?.distanceMeters ??
         proximity.distanceMeters;
       if (
