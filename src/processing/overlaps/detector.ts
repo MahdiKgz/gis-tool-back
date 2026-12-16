@@ -1,9 +1,8 @@
 import { cadLayer } from "../shared/cad-layer";
 import { polygonPlane } from "./plane";
 import area from "@turf/area";
-import bbox from "@turf/bbox";
-import { featureCollection, polygon } from "@turf/helpers";
-import intersect from "@turf/intersect";
+import { polygon } from "@turf/helpers";
+import { measurePolygonIntersection } from "../shared/polygon-area";
 import RBush from "rbush";
 import { getFeatureId } from "../shared/feature-id";
 import { Position } from "../shared/coordinates";
@@ -12,11 +11,6 @@ import {
   FeatureCollectionLike,
   PolygonOverlapDetectionResult,
 } from "./types";
-
-// Turf can return a minuscule positive-area artefact for exact shared edges.
-// This is far below a meaningful cadastral overlap while remaining above the
-// observed floating-point noise floor.
-const FLOAT_EDGE_EPSILON_M2 = 1e-8;
 
 interface PolygonRecord {
   componentIndex: number;
@@ -128,17 +122,9 @@ export const detectPolygonOverlaps = (
       candidatePairsChecked++;
 
       try {
-        const overlap = intersect(
-          featureCollection([first.feature, second.feature]),
-        );
+        const overlap = measurePolygonIntersection(first.feature, second.feature);
         if (!overlap) continue;
-        const overlapAreaM2 = area(overlap);
-        if (
-          !Number.isFinite(overlapAreaM2) ||
-          overlapAreaM2 <= FLOAT_EDGE_EPSILON_M2
-        ) {
-          continue;
-        }
+        const { overlapAreaM2, overlapBbox } = overlap;
         const firstPlane = planes[first.featureIndex];
         const secondPlane = planes[second.featureIndex];
         findings.push({
@@ -158,7 +144,7 @@ export const detectPolygonOverlaps = (
           overlapAreaM2,
           overlapRatio:
             overlapAreaM2 / Math.min(first.areaM2, second.areaM2),
-          overlapBbox: bbox(overlap) as [number, number, number, number],
+          overlapBbox,
           repairable: first.geometryCollectionPath.length === 0 &&
             second.geometryCollectionPath.length === 0 &&
             firstPlane !== null && firstPlane !== undefined &&

@@ -127,6 +127,7 @@
 
 -   [x] Hole Outside Polygon
 -   [x] Nested Hole
+-   [x] Overlapping hole pairs within one polygon, with area and manual review
 -   [x] Duplicate Hole
 -   [x] Self Intersecting Hole
 -   [x] Hole Touching Boundary

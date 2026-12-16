@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import area from "@turf/area";
 import { lineString } from "@turf/helpers";
+import { processInvalidHoles } from "../processing/invalid-holes";
 import { processNeighborConsistency } from "../processing/neighbor-consistency";
 import { subtractSharedPolygonAreas } from "../processing/overlaps/repair";
 import { analyzeGeoJson } from "./dry-run.service";
@@ -104,4 +105,54 @@ test("ownership of an overlap is manual and neither parcel is deleted", () => {
   const input = featureCollection([polygon([rect(0,0,1,1)]), polygon([rect(.25,.25,.5,.5)])]);
   assert.equal(inspect(input).issues.find(i => i.code === "POLYGON_OVERLAP")?.disposition, "ManualReview");
   assert.deepEqual(subtractSharedPolygonAreas(input.features, true).features, input.features);
+});
+
+test("P-10 courtyard overlap survives repair and dry-run exposes the two ring locations", () => {
+  const input = JSON.parse(readFileSync("src/test-data/geojson/geo-005-overlapping-holes.geojson", "utf8"));
+  const original = structuredClone(input);
+  const result = processInvalidHoles(input);
+  assert.equal(result.report.invalidHolesFound, 2);
+  assert.equal(result.report.overlappingHolePairs, 1);
+  assert.equal(result.report.holesRemoved, 0);
+  assert.deepEqual(result.report.unresolvedFeatureIndexes, [0]);
+  assert.deepEqual(result.geojson, original);
+  for (const data of [input, result.geojson]) {
+    const report = inspect(data);
+    assert.equal(report.issues.length, 1);
+    const issue = report.issues[0]!;
+    assert.equal(issue.featureId, "P-10");
+    assert.equal(issue.code, "OVERLAPPING_HOLES");
+    assert.equal(issue.disposition, "ManualReview");
+    assert.deepEqual(issue.location.coordinatePath, [1]);
+    assert.deepEqual(issue.location.relatedCoordinatePath, [2]);
+    assert.equal(issue.relatedFeatureIndex, null);
+    assert.ok(Math.abs(Number(issue.details.overlapAreaM2) - 30) < 0.05);
+    assert.equal(report.summary.autoRepairableIssues, 0);
+  }
+  assert.deepEqual(input, original);
+});
+
+test("both ring locations include their parent paths in a nested MultiPolygon", () => {
+  const block = [rect(0,0,10,10), rect(1,1,6,6).reverse(), rect(5,5,9,9).reverse()];
+  const input = featureCollection([{
+    type: "Feature",
+    properties: {},
+    geometry: {
+      type: "GeometryCollection",
+      geometries: [{
+        type: "MultiPolygon",
+        coordinates: [[rect(11,11,12,12)], block],
+      }],
+    },
+  }]);
+  const issue = inspect(input).issues.find(i => i.code === "OVERLAPPING_HOLES");
+  assert.ok(issue);
+  assert.deepEqual(issue.location, {
+    geometryCollectionPath: [0],
+    relatedGeometryCollectionPath: [0],
+    polygonPath: [1],
+    relatedPolygonPath: [1],
+    coordinatePath: [1, 1],
+    relatedCoordinatePath: [1, 2],
+  });
 });

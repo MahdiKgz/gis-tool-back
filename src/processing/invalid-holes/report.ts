@@ -25,17 +25,23 @@ export const buildInvalidHoleReport = (
   removedHoleKeys: Set<string>,
   normalizedHoleKeys: Set<string>,
 ): InvalidHoleValidationReport => {
+  const invalidHoleKeys = new Set(detection.findings.map(findingKey));
   const issues = detection.findings.map((finding) => {
     const currentRemoved = removedHoleKeys.has(findingKey(finding));
-    const relatedRemoved =
-      finding.relatedHoleCoordinatePath !== null &&
-      removedHoleKeys.has(
-        ringPathKey(
+    const relatedKey = finding.relatedHoleCoordinatePath === null
+      ? null
+      : ringPathKey(
           finding.featureIndex,
           finding.geometryCollectionPath,
           finding.relatedHoleCoordinatePath,
-        ),
-      );
+        );
+    if (
+      relatedKey !== null &&
+      (finding.type === "overlapping" || finding.type === "indeterminate-intersection")
+    ) {
+      invalidHoleKeys.add(relatedKey);
+    }
+    const relatedRemoved = relatedKey !== null && removedHoleKeys.has(relatedKey);
     const removed = currentRemoved || relatedRemoved;
 
     return {
@@ -68,13 +74,14 @@ export const buildInvalidHoleReport = (
   return {
     valid: unresolved.length === 0,
     holesScanned: detection.holesScanned,
-    invalidHolesFound: new Set(detection.findings.map(findingKey)).size,
+    invalidHolesFound: invalidHoleKeys.size,
     holesRemoved: removedHoleKeys.size,
     tinyHolesRemoved: tinyRemovedKeys.size,
     outsideHolesRemoved: outsideRemovedKeys.size,
     holeOrientationsNormalized: normalizedHoleKeys.size,
     outsideHoles: countType(detection, "outside"),
     nestedHoles: countType(detection, "nested"),
+    overlappingHolePairs: countType(detection, "overlapping"),
     duplicateHoles: countType(detection, "duplicate"),
     selfIntersectingHoles: countType(detection, "self-intersecting"),
     touchingBoundaryHoles: countType(detection, "touching-boundary"),

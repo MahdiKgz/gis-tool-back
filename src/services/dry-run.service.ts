@@ -186,6 +186,7 @@ const normalizeIssue = (
   const geometryType =
     typeof issue.geometryType === "string" ? issue.geometryType : null;
   const code = typeof issue.code === "string" ? issue.code : "UNKNOWN_ISSUE";
+  const relatedHole = numericPath(issue, "relatedHoleCoordinatePath");
 
   return {
     check,
@@ -200,11 +201,15 @@ const normalizeIssue = (
       geometryCollectionPath:
         numericPath(issue, "geometryCollectionPath") ?? [],
       relatedGeometryCollectionPath:
-        numericPath(issue, "relatedGeometryCollectionPath") ?? [],
+        numericPath(issue, "relatedGeometryCollectionPath") ??
+        (relatedHole && numericPath(issue, "geometryCollectionPath")) ?? [],
       coordinatePath: numericPath(issue, "coordinatePath"),
-      relatedCoordinatePath: numericPath(issue, "relatedCoordinatePath"),
+      relatedCoordinatePath:
+        numericPath(issue, "relatedCoordinatePath") ?? relatedHole,
       polygonPath: numericPath(issue, "polygonPath"),
-      relatedPolygonPath: numericPath(issue, "relatedPolygonPath"),
+      relatedPolygonPath:
+        numericPath(issue, "relatedPolygonPath") ??
+        (relatedHole && numericPath(issue, "polygonPath")),
     },
     disposition:
       issue.repairable === true &&

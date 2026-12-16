@@ -3,6 +3,7 @@ import kinks from "@turf/kinks";
 import { polygon } from "@turf/helpers";
 import RBush from "rbush";
 import { getFeatureId } from "../shared/feature-id";
+import { measurePolygonIntersection } from "../shared/polygon-area";
 import { ringPathKey } from "../shared/ring-path";
 import { canonicalRingSignature } from "../shared/ring-signature";
 import { visitHoleCandidates } from "./hole-candidates";
@@ -72,6 +73,10 @@ const findingCode = (
       return "HOLE_OUTSIDE_POLYGON";
     case "nested":
       return "NESTED_HOLE";
+    case "overlapping":
+      return "OVERLAPPING_HOLES";
+    case "indeterminate-intersection":
+      return "INDETERMINATE_HOLE_INTERSECTION";
     case "duplicate":
       return "DUPLICATE_HOLE";
     case "self-intersecting":
@@ -160,6 +165,30 @@ const buildHoleRecords = (
   return { holesScanned, recordsByPolygon };
 };
 
+const classifyHolePair = (first: HoleRecord, second: HoleRecord) => {
+  // Crossing strips may share no vertices. Conversely, a concavity can
+  // contain a disjoint ring's entire bounding box.
+  const [inner, outer] = boundsContain(first.bounds, second.bounds)
+    ? [second, first]
+    : [first, second];
+  try {
+    if (
+      boundsContain(outer.bounds, inner.bounds) &&
+      classifyRingContainment(inner.candidate.ring, outer.candidate.ring).strictlyInside
+    ) {
+      return { type: "nested", inner, outer } as const;
+    }
+    const overlap = measurePolygonIntersection(
+      polygon([first.candidate.ring]),
+      polygon([second.candidate.ring]),
+    );
+    return overlap ? { type: "overlapping", overlap } as const : null;
+  } catch {
+    // A clipping failure proves neither overlap nor safety to delete a ring.
+    return { type: "indeterminate-intersection" } as const;
+  }
+};
+
 export const detectInvalidHoles = (
   geojson: FeatureCollectionLike,
   options: InvalidHoleOptions = {
@@ -184,7 +213,7 @@ export const detectInvalidHoles = (
     const featureIndex = records[0]!.featureIndex;
     const featureId = records[0]!.featureId;
     const firstBySignature = new Map<string, HoleRecord>();
-    const duplicateKeys = new Set<string>();
+    const groupStart = findings.length;
     const strictlyContainedKeys = new Set<string>();
 
     for (const record of records) {
@@ -233,8 +262,6 @@ export const detectInvalidHoles = (
 
       const firstMatch = firstBySignature.get(record.signature);
       if (firstMatch) {
-        duplicateKeys.add(record.key);
-        duplicateKeys.add(firstMatch.key);
         findings.push(
           createFinding(
             "duplicate",
@@ -249,11 +276,14 @@ export const detectInvalidHoles = (
       }
     }
 
-    if (records.length < 2) continue;
-
+    // A duplicate should neither multiply pair findings nor hide a conflict
+    // with a third ring. Self-intersecting rings never enter this map.
+    if (firstBySignature.size < 2) continue;
+    const unique = [...firstBySignature.values()];
+    const protectedSignatures = new Set<string>();
     const index = new RBush<IndexedHole>();
     index.load(
-      records.map((record, recordIndex) => ({
+      unique.map((record, recordIndex) => ({
         ...record.bounds,
         index: recordIndex,
       })),
@@ -267,51 +297,46 @@ export const detectInvalidHoles = (
       }
     >();
 
-    for (let recordIndex = 0; recordIndex < records.length; recordIndex++) {
-      const first = records[recordIndex]!;
-      if (
-        first.selfIntersecting ||
-        duplicateKeys.has(first.key) ||
-        !strictlyContainedKeys.has(first.key)
-      )
-        continue;
-
+    for (const [recordIndex, first] of unique.entries()) {
       for (const candidate of index.search(first.bounds)) {
         if (candidate.index <= recordIndex) continue;
-        const second = records[candidate.index]!;
-        if (
-          second.selfIntersecting ||
-          duplicateKeys.has(second.key) ||
-          !strictlyContainedKeys.has(second.key)
-        )
+        const second = unique[candidate.index]!;
+        const pair = classifyHolePair(first, second);
+        if (!pair) continue;
+        if (pair.type === "nested") {
+          const { inner, outer } = pair;
+          if (!strictlyContainedKeys.has(inner.key) || !strictlyContainedKeys.has(outer.key)) {
+            continue;
+          }
+          const parentAreaM2 = outer.areaM2 ?? Number.POSITIVE_INFINITY;
+          const existing = nestedParent.get(inner.key);
+          if (!existing || parentAreaM2 < existing.parentAreaM2) {
+            nestedParent.set(inner.key, { inner, parent: outer, parentAreaM2 });
+          }
           continue;
-
-        let inner: HoleRecord | null = null;
-        let outer: HoleRecord | null = null;
-        if (boundsContain(first.bounds, second.bounds)) {
-          inner = second;
-          outer = first;
-        } else if (boundsContain(second.bounds, first.bounds)) {
-          inner = first;
-          outer = second;
         }
-        if (!inner || !outer) continue;
 
-        const containment = classifyRingContainment(
-          inner.candidate.ring,
-          outer.candidate.ring,
+        protectedSignatures.add(first.signature);
+        protectedSignatures.add(second.signature);
+        const finding = createFinding(
+          pair.type,
+          featureIndex,
+          featureId,
+          first,
+          second.candidate.coordinatePath,
         );
-        if (!containment.strictlyInside) continue;
+        findings.push(pair.type === "overlapping" ? { ...finding, ...pair.overlap } : finding);
+      }
+    }
 
-        const parentAreaM2 =
-          outer.areaM2 ?? Number.POSITIVE_INFINITY;
-        const existing = nestedParent.get(inner.key);
-        if (!existing || parentAreaM2 < existing.parentAreaM2) {
-          nestedParent.set(inner.key, {
-            inner,
-            parent: outer,
-            parentAreaM2,
-          });
+    // An independent tiny/outside finding must not remove one side of an
+    // ambiguous pair. Signatures are scoped to this polygon, including copies.
+    if (protectedSignatures.size) {
+      for (let i = groupStart; i < findings.length; i++) {
+        const finding = findings[i]!;
+        if (finding.repairable && protectedSignatures.has(finding.holeSignature)) {
+          finding.repairable = false;
+          finding.recommendedRepair = "ManualReview";
         }
       }
     }

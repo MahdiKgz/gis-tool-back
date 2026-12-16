@@ -4,6 +4,8 @@ import { FeatureCollectionLike } from "../shared/geojson";
 export type InvalidHoleType =
   | "outside"
   | "nested"
+  | "overlapping"
+  | "indeterminate-intersection"
   | "duplicate"
   | "self-intersecting"
   | "touching-boundary"
@@ -23,6 +25,8 @@ export interface InvalidHoleFinding {
   code:
     | "HOLE_OUTSIDE_POLYGON"
     | "NESTED_HOLE"
+    | "OVERLAPPING_HOLES"
+    | "INDETERMINATE_HOLE_INTERSECTION"
     | "DUPLICATE_HOLE"
     | "SELF_INTERSECTING_HOLE"
     | "HOLE_TOUCHING_BOUNDARY"
@@ -36,6 +40,8 @@ export interface InvalidHoleFinding {
   polygonPath: number[];
   coordinatePath: number[];
   relatedHoleCoordinatePath: number[] | null;
+  overlapAreaM2?: number;
+  overlapBbox?: [number, number, number, number];
   holeSignature: string;
   holeAreaM2: number | null;
   exteriorAreaM2: number | null;
@@ -67,6 +73,7 @@ export interface InvalidHoleValidationReport {
   holeOrientationsNormalized: number;
   outsideHoles: number;
   nestedHoles: number;
+  overlappingHolePairs: number;
   duplicateHoles: number;
   selfIntersectingHoles: number;
   touchingBoundaryHoles: number;

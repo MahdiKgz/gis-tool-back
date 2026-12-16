@@ -293,3 +293,66 @@ test("defers open rings to the earlier structural validation stages", () => {
     { holesScanned: 0, findings: [] },
   );
 });
+
+const hole = (left: number, bottom: number, right: number, top: number) => [
+  [left, bottom], [left, top], [right, top], [right, bottom], [left, bottom],
+];
+
+test("crossing strips without interior vertices yield one measured overlap", () => {
+  const horizontal = hole(1, 4, 9, 6);
+  const vertical = hole(4, 1, 6, 9);
+  for (const pair of [[horizontal, vertical], [vertical, horizontal.slice().reverse()]]) {
+    const { findings } = detectInvalidHoles(polygonCollection([exterior, ...pair]));
+    assert.equal(findings.length, 1);
+    const issue = findings[0]!;
+    assert.equal(issue.code, "OVERLAPPING_HOLES");
+    assert.deepEqual(issue.overlapBbox, [4, 4, 6, 6]);
+    assert.deepEqual(issue.coordinatePath, [1]);
+    assert.deepEqual(issue.relatedHoleCoordinatePath, [2]);
+    assert.equal(issue.repairable, false);
+    assert.equal(issue.recommendedRepair, "ManualReview");
+  }
+});
+
+test("point and edge contact, disjoint concavities and invalid rings do not create overlaps", () => {
+  const bent = [[1,1],[1,8],[3,8],[3,3],[8,3],[8,1],[1,1]];
+  for (const other of [hole(3,4,5,7), hole(3,8,4,9), hole(4,4,6,6)]) {
+    assert.deepEqual(detectInvalidHoles(polygonCollection([exterior, bent, other])).findings, []);
+  }
+  const bow = [[2,2],[5,5],[2,5],[5,2],[2,2]];
+  const result = detectInvalidHoles(polygonCollection([exterior, bent, bow]));
+  assert.deepEqual(result.findings.map(f => f.code), ["SELF_INTERSECTING_HOLE"]);
+});
+
+test("concave bounds are insufficient for containment and collinear sides can overlap", () => {
+  const bent = [[1,1],[1,8],[3,8],[3,3],[8,3],[8,1],[1,1]];
+  for (const [first, second, box] of [
+    [bent, hole(2,4,6,7), [2,4,3,7]],
+    [hole(1,1,6,3), hole(4,1,8,3), [4,1,6,3]],
+  ]) {
+    const { findings } = detectInvalidHoles(polygonCollection([exterior, first, second]));
+    assert.deepEqual(findings.map(f => f.overlapBbox), [box]);
+  }
+});
+
+test("hole pairs stay local to each feature, collection member and polygon", () => {
+  const a = hole(1,1,4,4);
+  const b = hole(3,3,6,6);
+  const multi = (coordinates: unknown) => ({ type: "MultiPolygon", coordinates });
+  const result = detectInvalidHoles({
+    type: "FeatureCollection",
+    features: [
+      { geometry: multi([[exterior, a]]) },
+      { geometry: { type: "GeometryCollection", geometries: [
+        multi([[exterior, b]]), multi([[exterior, a], [exterior, b, a]]),
+      ] } },
+    ],
+  });
+  assert.equal(result.findings.length, 1);
+  const pair = result.findings[0]!;
+  assert.equal(pair.featureIndex, 1);
+  assert.deepEqual(pair.geometryCollectionPath, [1]);
+  assert.deepEqual(pair.polygonPath, [1]);
+  assert.deepEqual(pair.coordinatePath, [1, 1]);
+  assert.deepEqual(pair.relatedHoleCoordinatePath, [1, 2]);
+});

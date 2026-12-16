@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import * as polygonArea from "../shared/polygon-area";
 import { calculateRingOrientation } from "../ring-orientation";
 import {
   detectInvalidHoles,
@@ -220,4 +221,56 @@ test("the removal boundary rejects a stale hole target", () => {
     repair.geojson.features[0]!.geometry.coordinates.length,
     2,
   );
+});
+
+test("count distinct overlapping rings and keep tiny participants, including duplicate copies", () => {
+  const square = (x: number) => [
+    [x, 1], [x, 3], [x + 2, 3], [x + 2, 1], [x, 1],
+  ];
+  const first = square(1);
+  const input = {
+    type: "FeatureCollection",
+    features: [{ geometry: { type: "Polygon", coordinates: [
+      [[0,0],[10,0],[10,10],[0,10],[0,0]],
+      first, first, square(2.5), square(4), square(7),
+    ] } }],
+  };
+  const result = processInvalidHoles(input, { tinyHoleAreaM2: Number.MAX_VALUE });
+  assert.equal(result.report.overlappingHolePairs, 2);
+  assert.equal(result.report.duplicateHoles, 1);
+  assert.equal(result.report.invalidHolesFound, 5);
+  assert.equal(result.report.holesRemoved, 1);
+  assert.deepEqual(result.geojson.features[0]!.geometry.coordinates,
+    input.features[0]!.geometry.coordinates.slice(0, -1));
+  assert.deepEqual(result.report.issues.filter(i => i.repairable).map(i => i.coordinatePath), [[5]]);
+  assert.equal(processInvalidHoles(result.geojson).report.overlappingHolePairs, 2);
+});
+
+test("a partially outside ring that intersects another hole needs a manual decision", () => {
+  const input = {
+    type: "FeatureCollection",
+    features: [{ geometry: { type: "Polygon", coordinates: [
+      [[0,0],[10,0],[10,10],[0,10],[0,0]],
+      [[8,1],[8,3],[11,3],[11,1],[8,1]],
+      [[7,2],[7,4],[9,4],[9,2],[7,2]],
+    ] } }],
+  };
+  const result = processInvalidHoles(input);
+  assert.equal(result.report.overlappingHolePairs, 1);
+  assert.equal(result.report.outsideHoles, 1);
+  assert.equal(result.report.holesRemoved, 0);
+  assert.deepEqual(result.geojson, input);
+});
+
+test("a failed intersection requires review without claiming a measured overlap", (t) => {
+  const input = JSON.parse(fs.readFileSync("src/test-data/geojson/geo-005-overlapping-holes.geojson", "utf8"));
+  t.mock.method(polygonArea, "measurePolygonIntersection", () => { throw new Error("clip failed"); });
+  const result = processInvalidHoles(input, { tinyHoleAreaM2: Number.MAX_VALUE });
+  assert.equal(result.report.overlappingHolePairs, 0);
+  assert.equal(result.report.holesRemoved, 0);
+  assert.ok(result.report.issues.every(i => !i.repairable));
+  const issue = result.report.issues.find(i => i.code === "INDETERMINATE_HOLE_INTERSECTION");
+  assert.ok(issue);
+  assert.equal(issue.overlapAreaM2, undefined);
+  assert.deepEqual(result.geojson, input);
 });
