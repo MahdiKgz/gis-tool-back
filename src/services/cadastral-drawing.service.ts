@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { AppError } from "../middlewares/errorHandler";
 import { getAnalysis, deleteAnalysis } from "./analysis-store.service";
 import { inspectDrawing, storeDrawingAnalysis } from "./cadastral-analysis.service";
+import { drawingAttributes, type Attributes } from "./cadastral-attributes";
 import { parseLayerId, parseLayers, readDrawingData } from "./cadastral-layers";
 import { lockCompany } from "./company.service";
 import { database } from "./database.service";
@@ -20,6 +21,7 @@ import { parseParcelInfo, type ParcelInfo } from "./survey-config";
 type Vertex = [number, number];
 export type Shape = {
   info?: ParcelInfo;
+  attributes?: Attributes;
   id: string;
   layerId?: string;
   kind: "point" | "line" | "parcel";
@@ -46,15 +48,16 @@ const managedNotFound = () =>
   new AppError(404, "ترسیم همکار پیدا نشد.", "MANAGED_DRAWING_NOT_FOUND");
 
 export const parseDrawing = (body: unknown) => {
-  const { revision, features, layers, activeLayerId } = (body ?? {}) as Record<string, unknown>;
+  const { revision, features, layers, activeLayerId, columns } = (body ?? {}) as Record<string, unknown>;
   const style = parseLayers(layers, activeLayerId);
+  const table = drawingAttributes(columns, !!style);
   if (typeof revision !== "number" || !Number.isInteger(revision) ||
       revision < 0 || revision >= 2_147_483_647 || !Array.isArray(features) || features.length > 500)
     throw invalid();
   const ids = new Set<string>();
   let total = 0;
   const shapes: Shape[] = features.map((value: unknown) => {
-    const { id, kind, vertices, layerId, info } = (value ?? {}) as Partial<Shape>;
+    const { id, kind, vertices, layerId, info, attributes } = (value ?? {}) as Partial<Shape>;
     if (typeof id !== "string" || !/^[a-z\d-]{1,64}$/i.test(id) || ids.has(id) ||
         (kind !== "point" && kind !== "line" && kind !== "parcel") || !Array.isArray(vertices) ||
         vertices.length < (kind === "point" ? 1 : kind === "line" ? 2 : 3) ||
@@ -89,11 +92,13 @@ export const parseDrawing = (body: unknown) => {
       kind,
       vertices: points,
       ...parseLayerId(layerId, style?.ids),
+      ...(attributes !== undefined && { attributes: table.parse(attributes) }),
       ...(info !== undefined && { info: parseParcelInfo(info) }),
     };
   });
   return {
     revision, features: shapes,
+    ...(table.columns && { columns: table.columns }),
     ...(style && { layers: style.layers, activeLayerId: style.activeLayerId }),
   };
 };
@@ -159,6 +164,7 @@ const drawingFromGeoJson = (
       ...feature,
       layerId: membership.get(feature.id)?.layerId,
       info: membership.get(feature.id)?.info,
+      attributes: membership.get(feature.id)?.attributes,
     })),
   });
 };
@@ -273,12 +279,16 @@ export const saveCadastralDrawing = async (userId: string, imageId: string, body
       const created = await tx.cadastralDrawing.createMany({ data: { imageId, userId, features }, skipDuplicates: true });
       if (!created.count) throw conflict();
     } else {
-      // An older editor must not silently erase the layer catalog on save.
-      if (!document.layers && restoredFrom === undefined) {
+      // Older clients cannot silently erase layer or attribute definitions.
+      if ((!document.layers || !document.columns) && restoredFrom === undefined) {
         const current = await tx.cadastralDrawing.findUnique({
           where: { imageId_userId: { imageId, userId } }, select: { features: true },
         });
-        if (current && !Array.isArray(current.features)) throw conflict();
+        if (current && !Array.isArray(current.features)) {
+          if (!document.layers) throw conflict();
+          const existing = readDrawingData(current.features);
+          if ("columns" in existing && existing.columns?.length && !document.columns) throw conflict();
+        }
       }
       const updated = await tx.cadastralDrawing.updateMany({
         where: { imageId, userId, revision },

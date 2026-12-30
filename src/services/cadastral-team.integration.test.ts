@@ -154,15 +154,19 @@ integration(
     const change = (who: string, state: string) => api(who, "notes", { id: note.id, state }, "PATCH");
     assert.equal((await change(b, "submitted")).status, 403);
     assert.equal((await change(a, "submitted")).status, 409);
+    const columns = [{ id: randomUUID(), name: "عرض", type: "number" }];
+    const attributes = { [columns[0]!.id]: 0 };
     assert.equal(
       (
         await request(a, "drawing", image, {
           revision: 1,
+          columns,
           layers: [baseLayer, roads],
           activeLayerId: roads.id,
           features: [
             {
               ...line,
+              attributes,
               vertices: [
                 [51, 35],
                 [51.5, 35],
@@ -173,6 +177,15 @@ integration(
       ).status,
       200,
     );
+    const own = (await (await request(a, "drawing")).json()).data;
+    const team = (await (await request(owner, "team-preview")).json()).data;
+    const version = (await (await request(owner, "project/history/" + a + "/2")).json()).data;
+    for (const doc of [own, team.find((item: { authorId: string }) => item.authorId === a), version]) {
+      assert.deepEqual(doc.columns, columns);
+      assert.deepEqual(doc.features[0].attributes, attributes);
+    }
+    const staleClient = { revision: 2, features: [line], layers: [baseLayer, roads], activeLayerId: roads.id };
+    assert.equal((await request(a, "drawing", image, staleClient)).status, 409);
     assert.equal((await change(a, "submitted")).status, 200);
     assert.equal((await change(a, "closed")).status, 403);
     assert.equal((await change(owner, "closed")).status, 200);

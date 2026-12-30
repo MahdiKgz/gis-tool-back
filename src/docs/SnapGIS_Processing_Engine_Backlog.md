@@ -18,6 +18,8 @@
 
 ## Completed
 
+-   [x] Typed cadastral attribute columns and values in drawing revisions, team preview, restore and repair. See [drawing attributes](Survey_Workflow.md#drawing-attributes).
+
 -   [x] Company cadastral projects and integrated delivery review — [workflow and verification](Survey_Workflow.md)
 
 -   [x] Preserve cadastral RGB, lineweight and linetype by layer in individual and team DXF exports. See Format_CRS_Conversion.md.

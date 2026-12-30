@@ -90,12 +90,20 @@ export const businessPaths = {
             },
           },
         },
+        columns: {
+          type: "array", maxItems: 20, description: "Per-drawing definitions. Requires layers. Send [] to remove the last column.",
+          items: { type: "object", required: ["id", "name", "type"], properties: {
+            id: { type: "string", format: "uuid" }, name: { type: "string", maxLength: 48 },
+            type: { type: "string", enum: ["text", "number", "boolean", "date"] },
+          } },
+        },
         features: {
           type: "array", maxItems: 500, items: {
             type: "object", required: ["id", "kind", "vertices"], properties: {
               id: { type: "string", maxLength: 64 },
               layerId: { type: "string", description: "References a listed layer. Defaults to layer 0." },
               kind: { type: "string", enum: ["point", "line", "parcel"] },
+              attributes: { type: "object", description: "Cell values keyed by column UUID. Omit empty values. Dates use YYYY-MM-DD.", additionalProperties: true },
               vertices: {
                 type: "array", minItems: 1, maxItems: 1000,
                 items: { type: "array", minItems: 2, maxItems: 2, items: { type: "number" } },

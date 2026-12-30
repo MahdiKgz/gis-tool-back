@@ -44,7 +44,10 @@ export function readDrawingData(value: Prisma.JsonValue) {
   if (Array.isArray(value)) return { features: value };
   if (!value || typeof value !== "object" || !Array.isArray(value.features) ||
       !Array.isArray(value.layers) || typeof value.activeLayerId !== "string") throw invalid();
-  return { features: value.features, layers: value.layers, activeLayerId: value.activeLayerId };
+  return {
+    features: value.features, layers: value.layers, activeLayerId: value.activeLayerId,
+    ...(Array.isArray(value.columns) && { columns: value.columns }),
+  };
 }
 
 export function parseLayerId(value: unknown, ids?: Set<string>) {

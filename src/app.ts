@@ -25,6 +25,8 @@ app.use((_req, res, next) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   next();
 });
+// Typed cells and parcel fields can exceed the default envelope at 500 features.
+app.use("/api/business/company/spatial-images/:imageId/drawing", express.json({ limit: "10mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
