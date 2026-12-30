@@ -13,6 +13,7 @@ import * as company from "../services/company.service";
 import { getAdminReports } from "../services/admin-reports.service";
 import * as imagery from "../services/spatial-image.service";
 import { companyLayers, teamPreview } from "../services/cadastral-team.service";
+import * as survey from "../services/survey.service";
 import * as drawing from "../services/cadastral-drawing.service";
 
 const router = express.Router();
@@ -29,6 +30,57 @@ const handle =
   };
 router.get("/plans", (_req, res) => res.json({ success: true, data: PLANS }));
 router.use(requireAuthentication);
+const projectPath = "/company/spatial-images/:imageId/project";
+const imageKey = (req: Request) => company.parseBusinessId(req.params.imageId);
+router.get(
+  "/company/survey-inbox",
+  handle((req) => survey.inbox(getAuthenticatedUserId(req))),
+);
+router.get(
+  projectPath,
+  handle((req) => survey.getProject(getAuthenticatedUserId(req), imageKey(req))),
+);
+router.put(
+  projectPath,
+  handle((req) => survey.updateProject(getAuthenticatedUserId(req), imageKey(req), req.body)),
+);
+router.post(
+  projectPath + "/notes",
+  handle((req) => survey.createNote(getAuthenticatedUserId(req), imageKey(req), req.body), 201),
+);
+router.patch(
+  projectPath + "/notes",
+  handle((req) => survey.changeNote(getAuthenticatedUserId(req), imageKey(req), req.body)),
+);
+router.get(
+  projectPath + "/history/:userId",
+  handle((req) =>
+    survey.history(
+      getAuthenticatedUserId(req),
+      imageKey(req),
+      company.parseBusinessId(req.params.userId),
+    ),
+  ),
+);
+router.get(
+  projectPath + "/history/:userId/:revision",
+  handle((req) =>
+    survey.history(
+      getAuthenticatedUserId(req),
+      imageKey(req),
+      company.parseBusinessId(req.params.userId),
+      String(req.params.revision),
+    ),
+  ),
+);
+router.post(
+  projectPath + "/restore",
+  handle((req) => survey.restore(getAuthenticatedUserId(req), imageKey(req), req.body)),
+);
+router.post(
+  projectPath + "/check",
+  handle((req) => survey.quality(getAuthenticatedUserId(req), imageKey(req))),
+);
 router.get(
   "/me",
   handle((req) => company.getBusinessContext(getAuthenticatedUserId(req))),

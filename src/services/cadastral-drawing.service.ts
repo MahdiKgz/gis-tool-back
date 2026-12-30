@@ -15,9 +15,16 @@ import {
 } from "./object-storage.service";
 import { compactReport } from "./public-report.service";
 import { activeCompany } from "./spatial-image.service";
+import { parseParcelInfo, type ParcelInfo } from "./survey-config";
 
 type Vertex = [number, number];
-type Shape = { id: string; layerId?: string; kind: "point" | "line" | "parcel"; vertices: Vertex[] };
+export type Shape = {
+  info?: ParcelInfo;
+  id: string;
+  layerId?: string;
+  kind: "point" | "line" | "parcel";
+  vertices: Vertex[];
+};
 type ReviewDecision = "approved" | "rejected";
 type DrawingFeatureCollection = {
   type: "FeatureCollection";
@@ -47,7 +54,7 @@ export const parseDrawing = (body: unknown) => {
   const ids = new Set<string>();
   let total = 0;
   const shapes: Shape[] = features.map((value: unknown) => {
-    const { id, kind, vertices, layerId } = (value ?? {}) as Partial<Shape>;
+    const { id, kind, vertices, layerId, info } = (value ?? {}) as Partial<Shape>;
     if (typeof id !== "string" || !/^[a-z\d-]{1,64}$/i.test(id) || ids.has(id) ||
         (kind !== "point" && kind !== "line" && kind !== "parcel") || !Array.isArray(vertices) ||
         vertices.length < (kind === "point" ? 1 : kind === "line" ? 2 : 3) ||
@@ -76,7 +83,14 @@ export const parseDrawing = (body: unknown) => {
       }, 0);
       if (signed === 0 || kinks(polygon([ring])).features.length) throw invalid();
     }
-    return { id, kind, vertices: points, ...parseLayerId(layerId, style?.ids) };
+    if (info !== undefined && kind !== "parcel") throw invalid();
+    return {
+      id,
+      kind,
+      vertices: points,
+      ...parseLayerId(layerId, style?.ids),
+      ...(info !== undefined && { info: parseParcelInfo(info) }),
+    };
   });
   return {
     revision, features: shapes,
@@ -114,7 +128,7 @@ const drawingFromGeoJson = (
   original: ReturnType<typeof parseDrawing>,
 ) => {
   // Repairs may strip custom GeoJSON properties. Restore membership by stable feature id.
-  const membership = new Map(original.features.map(({ id, layerId }) => [id, layerId]));
+  const membership = new Map(original.features.map((shape) => [shape.id, shape]));
   const features = collection.features.map((feature, index) => {
     const id = feature.properties?.id;
     if (typeof id !== "string")
@@ -141,7 +155,11 @@ const drawingFromGeoJson = (
   });
   return parseDrawing({
     ...original,
-    features: features.map((feature) => ({ ...feature, layerId: membership.get(feature.id) })),
+    features: features.map((feature) => ({
+      ...feature,
+      layerId: membership.get(feature.id)?.layerId,
+      info: membership.get(feature.id)?.info,
+    })),
   });
 };
 
@@ -240,7 +258,7 @@ export const analyzeCadastralDraft = async (userId: string, imageId: string, bod
   return { jobId: job?.id ?? null, summary, issueGroups };
 };
 
-export const saveCadastralDrawing = async (userId: string, imageId: string, body: unknown) => {
+export const saveCadastralDrawing = async (userId: string, imageId: string, body: unknown, restoredFrom?: number) => {
   const company = await activeCompany(database, userId);
   const { revision, ...document } = parseDrawing(body);
   const features = document.layers ? document : document.features;
@@ -256,7 +274,7 @@ export const saveCadastralDrawing = async (userId: string, imageId: string, body
       if (!created.count) throw conflict();
     } else {
       // An older editor must not silently erase the layer catalog on save.
-      if (!document.layers) {
+      if (!document.layers && restoredFrom === undefined) {
         const current = await tx.cadastralDrawing.findUnique({
           where: { imageId_userId: { imageId, userId } }, select: { features: true },
         });
@@ -278,6 +296,20 @@ export const saveCadastralDrawing = async (userId: string, imageId: string, body
       });
       if (!updated.count) throw conflict();
     }
+    await tx.drawingSnapshot.create({
+      data: {
+        imageId,
+        userId,
+        actorId: userId,
+        revision: revision + 1,
+        document: features,
+        action: restoredFrom
+          ? "restore:" + restoredFrom
+          : (body as { includesRepair?: boolean }).includesRepair === true
+            ? "edit-repair"
+            : "save",
+      },
+    });
     return { revision: revision + 1, ...document };
   });
 };
@@ -392,18 +424,35 @@ export const applyManagedDrawingRepair = async (
       throw new AppError(422, "خروجی ترمیم معتبر نیست.", "HEALED_DRAWING_INVALID");
     const original = parseDrawing({ revision, ...readDrawingData(drawing.features) });
     const { revision: previousRevision, ...healed } = drawingFromGeoJson(collection, original);
-    const updated = await database.cadastralDrawing.updateMany({
-      where: { imageId, userId: targetUserId, revision: previousRevision, analysisId: jobId },
-      data: {
-        features: healed.layers ? healed : healed.features,
-        revision: { increment: 1 },
-        reviewStatus: "pending",
-        reviewedAt: null,
-        reviewedById: null,
-        repairAppliedAt: new Date(),
-      },
+    await database.$transaction(async (tx) => {
+      await lockCompany(tx, company.id);
+      const currentCompany = await activeCompany(tx, ownerId);
+      if (currentCompany.ownerId !== ownerId || currentCompany.id !== company.id) throw managedNotFound();
+      await requireReadyImage(tx, imageId, company.id);
+      await requireManagedUser(tx, company.id, targetUserId);
+      const updated = await tx.cadastralDrawing.updateMany({
+        where: { imageId, userId: targetUserId, revision: previousRevision, analysisId: jobId },
+        data: {
+          features: healed.layers ? healed : healed.features,
+          revision: { increment: 1 },
+          reviewStatus: "pending",
+          reviewedAt: null,
+          reviewedById: null,
+          repairAppliedAt: new Date(),
+        },
+      });
+      if (!updated.count) throw conflict();
+      await tx.drawingSnapshot.create({
+        data: {
+          imageId,
+          userId: targetUserId,
+          actorId: ownerId,
+          revision: previousRevision + 1,
+          document: healed.layers ? healed : healed.features,
+          action: "repair",
+        },
+      });
     });
-    if (!updated.count) throw conflict();
     return getManagedDrawing(ownerId, imageId, targetUserId);
   } finally {
     await materialized.cleanup();

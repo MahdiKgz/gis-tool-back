@@ -59,13 +59,14 @@ export const teamPreview = async (userId: string, imageId: string) => {
       image: { companyId: company.id, status: "ready" },
       OR: [{ userId: company.ownerId }, { user: { companyMembership: { companyId: company.id } } }],
     },
-    select: { userId: true, user: { select: { name: true } }, revision: true, features: true },
+    select: { userId: true, user: { select: { name: true } }, revision: true, features: true, reviewStatus: true },
     orderBy: { userId: "asc" },
   });
-  return records.map(({ userId: authorId, user, revision, features }) => ({
+  return records.map(({ userId: authorId, user, revision, features, reviewStatus }) => ({
     authorId,
     authorName: user.name,
     mine: authorId === userId,
+    reviewStatus,
     revision,
     ...readDrawingData(features),
   }));

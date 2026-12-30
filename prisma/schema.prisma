@@ -166,6 +166,7 @@ model SpatialImage {
   company     Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
   uploader    User               @relation(fields: [uploaderId], references: [id], onDelete: Restrict)
   drawings    CadastralDrawing[]
+  project     SurveyProject?
 
   @@index([companyId, createdAt])
   @@index([status, expiresAt])
@@ -187,6 +188,9 @@ model CadastralDrawing {
   updatedAt       DateTime             @updatedAt @default(now()) @map("updated_at") @db.Timestamptz(6)
   image           SpatialImage        @relation(fields: [imageId], references: [id], onDelete: Cascade)
   user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  history DrawingSnapshot[]
+  notes DrawingNote[]
 
   @@id([imageId, userId])
   @@index([userId])
@@ -254,4 +258,43 @@ model PlanAssignment {
 
   @@index([userId, createdAt])
   @@map("plan_assignments")
+}
+
+model SurveyProject {
+  imageId  String @id @map("image_id") @db.Uuid
+  revision Int @default(1)
+  config   Json
+  image    SpatialImage @relation(fields:[imageId],references:[id],onDelete:Cascade)
+  @@map("survey_projects")
+}
+
+model DrawingSnapshot {
+  imageId  String @map("image_id") @db.Uuid
+  userId   String @map("user_id") @db.Uuid
+  revision Int
+  actorId  String @map("actor_id") @db.Uuid
+  action   String
+  document Json
+  savedAt  DateTime @default(now()) @map("saved_at") @db.Timestamptz(6)
+  drawing  CadastralDrawing @relation(fields:[imageId,userId], references:[imageId,userId], onDelete:Cascade)
+  @@id([imageId,userId,revision])
+  @@map("drawing_snapshots")
+}
+
+model DrawingNote {
+  id        String @id @default(uuid()) @db.Uuid
+  imageId   String @map("image_id") @db.Uuid
+  userId    String @map("user_id") @db.Uuid
+  authorId  String @map("author_id") @db.Uuid
+  shapeId   String @map("shape_id")
+  revision  Int
+  edge      Int?
+  position  Json
+  message   String @db.VarChar(500)
+  state     String @default("open")
+  updatedAt DateTime @updatedAt @default(now()) @map("updated_at") @db.Timestamptz(6)
+  drawing   CadastralDrawing @relation(fields:[imageId,userId], references:[imageId,userId], onDelete:Cascade)
+  @@index([userId,state])
+  @@index([imageId, state])
+  @@map("drawing_notes")
 }

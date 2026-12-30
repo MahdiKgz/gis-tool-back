@@ -16,7 +16,7 @@ type DrawingFeature = {
 
 const tolerance = 25;
 
-export const inspectDrawing = (features: DrawingFeature[]) => {
+export const inspectDrawing = (features: DrawingFeature[], teamTolerance?: number) => {
   if (!features.length)
     throw new AppError(409, "ترسیم خالی قابل تحلیل نیست.", "EMPTY_DRAWING");
   const collection = {
@@ -34,7 +34,7 @@ export const inspectDrawing = (features: DrawingFeature[]) => {
             : { type: "LineString", coordinates: vertices },
     })),
   };
-  return { collection, report: analyzeGeoJson(collection, { toleranceMillimeters: tolerance }) };
+  return { collection, report: analyzeGeoJson(collection, { toleranceMillimeters: teamTolerance ?? tolerance, fileTopology: teamTolerance !== undefined }) };
 };
 
 // Each run gets a separate source and output, even for the same unsaved drawing.

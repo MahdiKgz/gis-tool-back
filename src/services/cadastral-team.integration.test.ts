@@ -116,6 +116,76 @@ integration(
     assert.equal(preview.filter((row: { mine: boolean }) => row.mine).length, 1);
     assert.ok(preview.every((row: { features: object[] }) => row.features.length === 1));
     assert.ok(!JSON.stringify(preview).includes("phone"));
+    const project = "project";
+    const state = {
+      name: "A",
+      zone: 39,
+      hemisphere: "N",
+      fields: ["محله"],
+      boundary: null,
+      blocks: [],
+      coverage: 100,
+      tolerance: 25,
+      areaTolerance: 1,
+    };
+    const config = { config: state, revision: 0 };
+    assert.equal((await request(a, project, image, config)).status, 403);
+    assert.equal((await request(owner, project, image, config)).status, 200);
+    assert.equal((await request(owner, project, image, config)).status, 409);
+    assert.equal((await request(outside, project)).status, 404);
+    const api = (who: string, suffix: string, body: object = {}, method = "POST") =>
+      fetch(base + "/" + image + "/project/" + suffix, {
+        method,
+        headers: {
+          Authorization: "Bearer " + createAccessToken({ id: who, roles: ["user"] }),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await api(a, "check")).status, 403);
+    assert.equal((await api(owner, "check")).status, 200);
+    const task = { userId: a, revision: 1, shapeId: line.id, message: "بررسی", edge: 0 };
+    assert.equal((await api(b, "notes", task)).status, 403);
+    const created = await api(owner, "notes", task);
+    assert.equal(created.status, 201);
+    const note = (await created.json()).data;
+    assert.equal((await (await request(b, project)).json()).data.notes.length, 0);
+    assert.equal((await (await request(a, project)).json()).data.notes.length, 1);
+    const change = (who: string, state: string) => api(who, "notes", { id: note.id, state }, "PATCH");
+    assert.equal((await change(b, "submitted")).status, 403);
+    assert.equal((await change(a, "submitted")).status, 409);
+    assert.equal(
+      (
+        await request(a, "drawing", image, {
+          revision: 1,
+          layers: [baseLayer, roads],
+          activeLayerId: roads.id,
+          features: [
+            {
+              ...line,
+              vertices: [
+                [51, 35],
+                [51.5, 35],
+              ],
+            },
+          ],
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await change(a, "submitted")).status, 200);
+    assert.equal((await change(a, "closed")).status, 403);
+    assert.equal((await change(owner, "closed")).status, 200);
+    assert.equal((await request(b, "project/history/" + a)).status, 403);
+    assert.equal((await request(owner, "project/history/" + a + "/1")).status, 200);
+    assert.equal((await api(a, "restore", { revision: 2, from: 1 })).status, 200);
+    assert.equal((await api(a, "restore", { revision: 2, from: 1 })).status, 409);
+    const versions = (await (await request(a, "project/history/" + a)).json()).data;
+    assert.deepEqual(
+      versions.map((v: { revision: number }) => v.revision),
+      [3, 2, 1],
+    );
+    assert.deepEqual((await (await request(a, "drawing")).json()).data.features, [line]);
     await database.companyMember.delete({ where: { userId: a } });
     assert.equal((await request(a, "shared-layers")).status, 403);
     assert.deepEqual((await (await request(owner, "shared-layers")).json()).data, [lot]);

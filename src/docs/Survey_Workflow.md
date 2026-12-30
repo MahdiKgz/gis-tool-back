@@ -1,0 +1,32 @@
+# Cadastral survey workflow
+
+Apply the additive migration `20261230093000_survey_projects` with `pnpm exec prisma migrate deploy` and regenerate the client. A ready company image is the project key. Each existing drawing is copied to one baseline snapshot with the existing revision and timestamp. No earlier history is inferred. Deleting an image also deletes its survey configuration, notes and drawing snapshots.
+
+## Authenticated API
+
+The prefix is `/api/business/company/spatial-images/:imageId/project`. Only active company members can access the current company's ready images.
+
+| Method and suffix | Scope | Result |
+| --- | --- | --- |
+| GET | Member | Project settings, current collaborators and the caller's active notes. Owners see all active notes. |
+| PUT | Owner | Save `{revision, config}` with optimistic concurrency. Start at revision 0. |
+| POST /notes | Owner | Link a message to a saved drawing revision, feature and optional zero-based edge. |
+| PATCH /notes | Assignee or owner | Assignees may submit after saving a later revision. The owner may close or return an item. |
+| GET /history/:userId | Author or owner | Revision metadata, newest first. |
+| GET /history/:userId/:revision | Author or owner | Snapshot with geometry, parcel fields and layer definitions when available. |
+| POST /restore | Author | Restore `{revision, from}` to a new pending revision in the caller's drawing. |
+| POST /check | Owner | Integrated quality report for saved revisions of current contributors. |
+
+`GET /api/business/company/survey-inbox` lists open and resubmitted notes across ready images with the same role filtering. The UI polls while the drawing tool is active. Conflicting revisions return 409. Configuration and notes use the company lock. Snapshots are written in the drawing transaction. A local edit may carry a client-provided repair indicator. Manager repair records are written by the server.
+
+## Geometry and decisions
+
+- Geographic positions use longitude and latitude. Project and block rings are unclosed, simple arrays of 3–1000 distinct vertices. Blocks must be disjoint within the project. A project allows 60 blocks, 8000 block vertices and 20 required custom fields.
+- Use one WGS84 UTM zone and hemisphere per project. Grid shoelace areas use square metres. A zone mismatch invalidates coverage. Coverage is clipped and unioned, with holes subtracted. Block progress uses only the assignee's lots.
+- The topology engine evaluates parcels together across display layers. Temporary numeric IDs map to author, feature ID and revision. Linear and point features participate in coordinate checks. Reported distances use metres and the topology tolerance is set in millimetres. The quality check never edits another user's boundaries.
+- Delivery readiness requires a valid boundary, parcels, threshold coverage, complete records, valid geometry, confirmed colleague drawings and assigned approved blocks meeting the coverage target. All review notes must be closed. Uncovered areas within the configured allowance remain visible. Counts cover the entire analysis. The response includes detail for the first 1000 issues.
+- A report is tied to project revision, contributors' revisions and approvals, open note count and check time. The UI retains the prior distinct check for comparison within the active drawing panel. Recheck before exporting. Reports do not prevent exporting a draft.
+
+## Verification
+
+Run `pnpm build` and `STORAGE_DRIVER=local CADASTRAL_INTEGRATION=1 pnpm test` against a local migrated PostgreSQL database. The HTTP integration fixture creates temporary companies and removes its own records on teardown.
