@@ -31,3 +31,17 @@ test("applies the identical server predicate to paginated rows and total count",
     assert.deepEqual(listArgs,{where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:20,take:10});
     assert.deepEqual(countArgs,{where});
 });
+
+test("review queue excludes clean, completed and running files and combines with search", () => {
+  const where = buildUploadWhere("owner", parseFileFilters({ search: "orchard", needsReview: "true" }));
+  assert.equal(where.userId, "owner");
+  assert.equal(where.OR?.length, 2);
+  assert.deepEqual(where.AND, {
+    OR: [
+      { healStatus: { in: ["failed", "cancelled"] } },
+      { healStatus: "dry-run-complete", identifiedIssues: { gt: 0 } },
+    ],
+  });
+  assert.deepEqual(buildUploadWhere("owner", { needsReview: false }).NOT, where.AND);
+  assert.throws(() => parseFileFilters({ needsReview: "yes" }), /Invalid needsReview/);
+});

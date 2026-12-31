@@ -79,6 +79,7 @@ const dependencies = (
   getPlan: async () => ({ ...planByCode("starter"), expiresAt: null, remainingDays: null }),
   getSummary: async () => ({
     fileCount: 0,
+    needsReview: 0,
     identifiedIssues: 0,
     healedIssues: 0,
   }),
@@ -98,7 +99,7 @@ test("returns the authenticated user's assigned-plan dashboard summary", async (
     dependencies({
       getSummary: async (requestedId) => {
         requestedUserId = requestedId;
-        return { fileCount: 7, identifiedIssues: 24, healedIssues: 18 };
+        return { fileCount: 7, needsReview: 2, identifiedIssues: 24, healedIssues: 18 };
       },
     }),
   );
@@ -122,7 +123,7 @@ test("returns the authenticated user's assigned-plan dashboard summary", async (
                 expiresAt: null,
         remainingDays: null,
       },
-      usage: { files: 7, identifiedIssues: 24, healedIssues: 18 },
+      usage: { files: 7, needsReview: 2, identifiedIssues: 24, healedIssues: 18 },
     },
   });
 });

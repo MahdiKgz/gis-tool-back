@@ -460,6 +460,12 @@ export const openApiDocument = {
             },
           },
           {
+            name: "needsReview",
+            in: "query",
+            description: "Failed or cancelled jobs, plus analyzed files with issues not yet submitted for repair.",
+            schema: { type: "boolean" },
+          },
+          {
             name: "hasIssues",
             in: "query",
             description: "Whether the original analysis identified any issues.",
@@ -1022,9 +1028,10 @@ export const openApiDocument = {
                 properties: {
                   files: { type: "integer", minimum: 0 },
                   identifiedIssues: { type: "integer", minimum: 0 },
+                  needsReview: { type: "integer", minimum: 0 },
                   healedIssues: { type: "integer", minimum: 0 },
                 },
-                required: ["files", "identifiedIssues", "healedIssues"],
+                required: ["files", "identifiedIssues", "healedIssues", "needsReview"],
               },
             },
             required: ["plan", "usage"],

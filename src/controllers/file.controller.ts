@@ -205,6 +205,7 @@ export const createFileController = (
           plan,
           usage: {
             files: usage.fileCount,
+            needsReview: usage.needsReview,
             identifiedIssues: usage.identifiedIssues,
             healedIssues: usage.healedIssues,
           },

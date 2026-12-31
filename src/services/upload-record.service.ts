@@ -23,6 +23,7 @@ export interface UploadRecordPage {
 
 export interface UserUploadSummary {
   fileCount: number;
+  needsReview: number;
   identifiedIssues: number;
   healedIssues: number;
 }
@@ -133,13 +134,17 @@ export const updateUploadHealingMetrics = async (
 export const getUserUploadSummary = async (
   userId: string,
 ): Promise<UserUploadSummary> => {
-  const aggregate = await database.uploadedFile.aggregate({
-    where: { userId },
-    _count: { _all: true },
-    _sum: { identifiedIssues: true, healedIssues: true },
-  });
+  const [aggregate, needsReview] = await database.$transaction([
+    database.uploadedFile.aggregate({
+      where: { userId },
+      _count: { _all: true },
+      _sum: { identifiedIssues: true, healedIssues: true },
+    }),
+    database.uploadedFile.count({ where: buildUploadWhere(userId, { needsReview: true }) }),
+  ]);
   return {
     fileCount: aggregate._count._all,
+    needsReview,
     identifiedIssues: aggregate._sum.identifiedIssues ?? 0,
     healedIssues: aggregate._sum.healedIssues ?? 0,
   };
