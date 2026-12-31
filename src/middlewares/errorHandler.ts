@@ -42,7 +42,7 @@ export const globalErrorHandler = (
       return res.status(400).json({
         success: false,
         code: "FILE_TOO_LARGE",
-        message: "The uploaded file exceeds the 5 MB limit.",
+        message: "The file exceeds the upload size limit for this operation.",
       });
     }
     return res
