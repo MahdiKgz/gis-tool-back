@@ -2,6 +2,14 @@
 
 Apply the additive migration `20261230093000_survey_projects` with `pnpm exec prisma migrate deploy` and regenerate the client. A ready company image is the project key. Each existing drawing is copied to one baseline snapshot with the existing revision and timestamp. No earlier history is inferred. Deleting an image also deletes its survey configuration, notes and drawing snapshots.
 
+## Parcel boundaries
+
+Each parcel may have `boundaryNotes` in the existing revisioned drawing. These are manual descriptions, separate from the project review notes. No new database migration or access grant is required. Only the author may change the current drawing. The existing owner preview and version APIs include the annotations. A repair preserves them by feature ID.
+
+Each note carries a unique `key` within its parcel, a cardinal `direction`, the entered `neighbor` and a short `basis` describing the automatically detected adjacency when the note was saved. Up to 8,000 notes are accepted per drawing. The key uses the grid identifier and ordered clockwise segment endpoints measured in 10 micrometre units. This is a stable storage key, not a statement about survey accuracy. The server validates structure and limits. Neither hand-entered lengths nor geometry overrides are permitted in notes.
+
+The editor calculates lengths and outward-facing directions in the active UTM grid. A note with no matching endpoint pair is listed for review and is excluded from the current report. A change to the detected neighbor reopens the review flag. Automatic matches are derived from the current view, which can include multiple team drawings for the company owner.
+
 ## Drawing attributes
 
 The existing drawing PUT accepts an optional `columns` array alongside `layers` and `activeLayerId`. Each definition needs a UUID `id`, a unique trimmed `name` (1–48 characters, no square brackets or control characters) and a `type` of `text`, `number`, `boolean` or `date`. A drawing may define 20 columns, even if it has no features. Each feature can carry an `attributes` object keyed by column UUID. Text is trimmed and limited to 120 characters. Numbers must be finite. Dates use Gregorian YYYY-MM-DD. Omit empty cells and preserve false and zero. Unknown keys and type mismatches fail the whole write with `INVALID_ATTRIBUTES`.

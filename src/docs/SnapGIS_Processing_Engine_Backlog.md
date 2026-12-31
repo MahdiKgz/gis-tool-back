@@ -18,6 +18,8 @@
 
 ## Completed
 
+-   [x] Revisioned manual parcel boundary annotations with per-segment validation, history and read-only owner review. See [parcel boundaries](Survey_Workflow.md#parcel-boundaries).
+
 -   [x] Typed cadastral attribute columns and values in drawing revisions, team preview, restore and repair. See [drawing attributes](Survey_Workflow.md#drawing-attributes).
 
 -   [x] Company cadastral projects and integrated delivery review — [workflow and verification](Survey_Workflow.md)

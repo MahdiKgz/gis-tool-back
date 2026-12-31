@@ -30,6 +30,27 @@ test("rejects out-of-range coordinates, repeated vertices, collinear rings and c
   }
 });
 
+const boundaryNote = {
+  key: "39N:50000000000,390000000000:50001000000,390000000000",
+  direction: "N", neighbor: "معبر", basis: "unknown",
+};
+
+test("only parcels accept bounded, unique manual boundary annotations, never supplied lengths", () => {
+  const parse = (boundaryNotes: unknown) =>
+    parseDrawing({revision: 0,features:[{...parcel,boundaryNotes}]}).features[0];
+  assert.deepEqual(parse([{...boundaryNote,neighbor:"  معبر "}])?.boundaryNotes, [boundaryNote]);
+  assert.deepEqual(parse([]),parcel);
+  for (const invalid of [
+    null, [boundaryNote,boundaryNote], [{...boundaryNote,key:"39N:1,1:1,1"}],
+    [{...boundaryNote,key:"edge-1"}], [{...boundaryNote,direction:"NW"}],
+    [{...boundaryNote,length:4}], [{...boundaryNote,neighbor:" "}],
+    [{...boundaryNote,neighbor:"x".repeat(121)}], Array(8001).fill(boundaryNote),
+  ]) assert.throws(() => parse(invalid), {code:"INVALID_BOUNDARY_NOTES"});
+  for (const feature of [point,line]) assert.throws(()=>parseDrawing({
+    revision: 0,features:[{...feature,boundaryNotes:[boundaryNote]}],
+  }),{code:"INVALID_DRAWING"});
+});
+
 const base = { id: "0", name: "0", color: "#0ea5e9", width: 3, lineType: "solid" };
 const roads = { id: "a", name: "معابر", color: "#f00aaa", width: 1.5, lineType: "dash-dot" };
 const layered = {

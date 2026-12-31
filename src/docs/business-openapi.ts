@@ -103,6 +103,18 @@ export const businessPaths = {
               id: { type: "string", maxLength: 64 },
               layerId: { type: "string", description: "References a listed layer. Defaults to layer 0." },
               kind: { type: "string", enum: ["point", "line", "parcel"] },
+              boundaryNotes: {
+                type: "array", maxItems: 8000,
+                description: "Manual corrections on parcel edges only. Keys must be unique per parcel. The limit applies to all parcels in the drawing.",
+                items: { type: "object", additionalProperties: false, required: ["key", "direction", "neighbor", "basis"],
+                  properties: {
+                    key: { type: "string", description: "UTM zone and hemisphere plus clockwise endpoints in 10 micrometre units", example: "39N:50000000000,390000000000:50001000000,390000000000" },
+                    direction: { type: "string", enum: ["N", "E", "S", "W"] },
+                    neighbor: { type: "string", minLength: 1, maxLength: 120 },
+                    basis: { type: "string", minLength: 1, maxLength: 320, description: "Observed adjacency at edit time, used for re-review after changes." },
+                  },
+                },
+              },
               attributes: { type: "object", description: "Cell values keyed by column UUID. Omit empty values. Dates use YYYY-MM-DD.", additionalProperties: true },
               vertices: {
                 type: "array", minItems: 1, maxItems: 1000,

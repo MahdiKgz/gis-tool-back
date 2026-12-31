@@ -6,6 +6,7 @@ import { AppError } from "../middlewares/errorHandler";
 import { getAnalysis, deleteAnalysis } from "./analysis-store.service";
 import { inspectDrawing, storeDrawingAnalysis } from "./cadastral-analysis.service";
 import { drawingAttributes, type Attributes } from "./cadastral-attributes";
+import { maxBoundaryNotes, parseBoundaryNotes, type BoundaryNote } from "./parcel-boundaries";
 import { parseLayerId, parseLayers, readDrawingData } from "./cadastral-layers";
 import { lockCompany } from "./company.service";
 import { database } from "./database.service";
@@ -22,6 +23,7 @@ type Vertex = [number, number];
 export type Shape = {
   info?: ParcelInfo;
   attributes?: Attributes;
+  boundaryNotes?: BoundaryNote[];
   id: string;
   layerId?: string;
   kind: "point" | "line" | "parcel";
@@ -56,8 +58,9 @@ export const parseDrawing = (body: unknown) => {
     throw invalid();
   const ids = new Set<string>();
   let total = 0;
+  let remainingNotes = maxBoundaryNotes;
   const shapes: Shape[] = features.map((value: unknown) => {
-    const { id, kind, vertices, layerId, info, attributes } = (value ?? {}) as Partial<Shape>;
+    const { id, kind, vertices, layerId, info, attributes, boundaryNotes } = (value ?? {}) as Partial<Shape>;
     if (typeof id !== "string" || !/^[a-z\d-]{1,64}$/i.test(id) || ids.has(id) ||
         (kind !== "point" && kind !== "line" && kind !== "parcel") || !Array.isArray(vertices) ||
         vertices.length < (kind === "point" ? 1 : kind === "line" ? 2 : 3) ||
@@ -86,12 +89,15 @@ export const parseDrawing = (body: unknown) => {
       }, 0);
       if (signed === 0 || kinks(polygon([ring])).features.length) throw invalid();
     }
-    if (info !== undefined && kind !== "parcel") throw invalid();
+    if ((info !== undefined || boundaryNotes !== undefined) && kind !== "parcel") throw invalid();
+    const notes = boundaryNotes === undefined ? undefined : parseBoundaryNotes(boundaryNotes, remainingNotes);
+    remainingNotes -= notes?.length ?? 0;
     return {
       id,
       kind,
       vertices: points,
       ...parseLayerId(layerId, style?.ids),
+      ...(notes?.length && { boundaryNotes: notes }),
       ...(attributes !== undefined && { attributes: table.parse(attributes) }),
       ...(info !== undefined && { info: parseParcelInfo(info) }),
     };
@@ -165,6 +171,7 @@ const drawingFromGeoJson = (
       layerId: membership.get(feature.id)?.layerId,
       info: membership.get(feature.id)?.info,
       attributes: membership.get(feature.id)?.attributes,
+      boundaryNotes: membership.get(feature.id)?.boundaryNotes,
     })),
   });
 };

@@ -156,6 +156,10 @@ integration(
     assert.equal((await change(a, "submitted")).status, 409);
     const columns = [{ id: randomUUID(), name: "عرض", type: "number" }];
     const attributes = { [columns[0]!.id]: 0 };
+    const boundaryNotes = [{
+      key: "39N:50000000000,390000000000:50001000000,390000000000",
+      direction: "N", neighbor: "معبر", basis: "unknown",
+    }];
     assert.equal(
       (
         await request(a, "drawing", image, {
@@ -172,6 +176,7 @@ integration(
                 [51.5, 35],
               ],
             },
+            {id:"lot-1", kind:"parcel", vertices:[[51,35],[51.1,35],[51.1,35.1]],boundaryNotes},
           ],
         })
       ).status,
@@ -183,6 +188,7 @@ integration(
     for (const doc of [own, team.find((item: { authorId: string }) => item.authorId === a), version]) {
       assert.deepEqual(doc.columns, columns);
       assert.deepEqual(doc.features[0].attributes, attributes);
+      assert.deepEqual(doc.features[1].boundaryNotes, boundaryNotes);
     }
     const staleClient = { revision: 2, features: [line], layers: [baseLayer, roads], activeLayerId: roads.id };
     assert.equal((await request(a, "drawing", image, staleClient)).status, 409);
